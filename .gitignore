@@ -1,0 +1,13 @@
+# Local build / release outputs (attached to the GitHub Release, not committed)
+/release/
+*.tgz
+*.zip
+
+# Maintainer-only design, verification notes and screenshots are not published
+/docs/
+
+# Dependencies / local environment
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

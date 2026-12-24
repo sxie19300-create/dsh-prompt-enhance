@@ -1,0 +1,10 @@
+# 提示词增强 bundle：Host 插件 + 该插件自有的辅助模型任务偏好行。
+# 任务 id 为 prompt-enhance；偏好行 id 必须是 auxiliary-model-<任务 id>。
+- insert:
+    - id: prompt-enhance
+      name: '@local/dsh-prompt-enhance'
+      config: {}
+    - id: auxiliary-model-prompt-enhance
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'
+      config:
+        model: auxiliary

@@ -1,0 +1,67 @@
+{
+  "name": "@local/dsh-prompt-enhance",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Manual prompt enhancement in the DSH composer with a versioned model-understanding profile and user-approved result calibration.",
+  "license": "MIT",
+  "author": "sxie19300-create",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "prompt-enhancement",
+    "prompt-engineering",
+    "auxiliary-model"
+  ],
+  "homepage": "https://github.com/sxie19300-create/dsh-prompt-enhance#readme",
+  "bugs": {
+    "url": "https://github.com/sxie19300-create/dsh-prompt-enhance/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sxie19300-create/dsh-prompt-enhance.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "index.js",
+    "src/host",
+    "client.js",
+    "cordis.patch.yml",
+    "data/understanding.deepseek-v4.1-flash-1214.md",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-alpha.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-auxiliary-model": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-llm": "^0.4.0-alpha.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-auxiliary-model": { "optional": true },
+    "@deepseek-ai/dsh-llm": { "optional": true }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
