@@ -59,6 +59,12 @@ window.__ModuleLoader__.load({
       'error.sessionRead': '找不到当前会话或读取会话记录失败，请刷新页面后重试',
       'error.forbidden': '只接受本机会话中的同源请求',
       'preview.title': '提示词增强',
+      'preview.subtitle': '辅助模型已理解草稿并生成增强稿。替换前，不会改动原文。',
+      'preview.viewAria': '切换增强稿的显示方式',
+      'preview.viewCompare': '对照',
+      'preview.viewOriginal': '原文',
+      'preview.viewEnhanced': '增强稿',
+      'preview.bodyAria': '增强预览内容',
       'preview.loadingTitle': '辅助模型正在理解草稿并生成增强稿…',
       'preview.loadingHint': '使用你在「提示词增强」任务行选择的辅助模型；可随时取消，不会改动草稿。',
       'preview.cancel': '取消',
@@ -199,6 +205,12 @@ window.__ModuleLoader__.load({
       'error.sessionRead': 'The session could not be found or read. Refresh the page and retry.',
       'error.forbidden': 'Only same-origin requests from this local session are accepted.',
       'preview.title': 'Prompt enhancement',
+      'preview.subtitle': 'The auxiliary model has read your draft and written an enhanced prompt. Nothing changes until you apply it.',
+      'preview.viewAria': 'Choose how to show the enhanced prompt',
+      'preview.viewCompare': 'Compare',
+      'preview.viewOriginal': 'Original',
+      'preview.viewEnhanced': 'Enhanced',
+      'preview.bodyAria': 'Enhancement preview content',
       'preview.loadingTitle': 'The auxiliary model is interpreting the draft and writing an enhanced prompt…',
       'preview.loadingHint': 'Uses the auxiliary model chosen on the “Prompt enhancement” task row. Cancel anytime; your draft is untouched.',
       'preview.cancel': 'Cancel',
@@ -426,6 +438,508 @@ window.__ModuleLoader__.load({
 
     function Spinner() {
       return h('span', { className: 'dshpe-spinner', 'aria-hidden': 'true' })
+    }
+
+    // ───────────────────────────── conversation UI: Prompt Atelier presentation layer ─────────────────────────────
+    // Visual tokens, springs and pointer-effect parameters mirror docs/ui-redesign (final demo code + README).
+    // Everything below is presentation-only: no store, API, draft or calibration behaviour is changed here.
+    const PE_VIEWS = ['compare', 'original', 'enhanced']
+    const PE_VIEW_KEYS = { compare: 'preview.viewCompare', original: 'preview.viewOriginal', enhanced: 'preview.viewEnhanced' }
+    const PE_ICON_PATHS = {
+      undo: 'M4.2 9.5A8.2 8.2 0 1 1 4 14.8M4.2 4.8v4.8H9',
+      refresh: 'M20 12a8 8 0 0 1-13.7 5.6M4 12a8 8 0 0 1 13.6-5.7M4 4v5h5M20 20v-5h-5',
+      shield: 'M12 3.5 19 6v5.3c0 4.4-2.7 7.6-7 9.3-4.3-1.7-7-4.9-7-9.3V6l7-2.5ZM8.8 12l2.2 2.2 4.2-4.4',
+      arrowRight: 'M4.8 12h14M13 6.2l5.8 5.8L13 17.8',
+      check: 'm5 12.6 4.4 4.4L19 6.8',
+      info: 'M12 10.7v5.1M12 7.8h.01M12 3.4a8.6 8.6 0 1 0 0 17.2 8.6 8.6 0 0 0 0-17.2Z',
+    }
+
+    function PeIcon(props) {
+      return h('svg', {
+        className: 'dshpe-pe-ic', width: props.size || 14, height: props.size || 14, viewBox: '0 0 24 24',
+        fill: 'none', stroke: 'currentColor', strokeWidth: props.strokeWidth || 1.8,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', focusable: 'false',
+      }, h('path', { d: PE_ICON_PATHS[props.name] || '' }))
+    }
+
+    function pePrefersReducedMotion() {
+      try {
+        return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      } catch { return false }
+    }
+
+    function PeStage(props) {
+      const rootRef = React.useRef(null)
+      const fx = usePePointerFX(rootRef)
+      const tone = props.tone || 'panel'
+      const kids = Array.isArray(props.children) ? props.children : [props.children]
+      return h('div', {
+        ref: rootRef, className: 'dshpe-pe-stage dshpe-pe-stage--' + tone, 'data-dshpe-stage': tone,
+        onPointerMove: fx.onPointerMove, onPointerLeave: fx.onPointerLeave, onPointerCancel: fx.onPointerCancel,
+      },
+        ...kids,
+        h('span', { className: 'dshpe-pe-base', 'data-dshpe-fx': 'base', 'data-dshpe-tilt': '0.75', 'aria-hidden': props.baseNote ? undefined : 'true' },
+          h('span', { className: 'dshpe-pe-glow', 'aria-hidden': 'true' }),
+          h('span', { className: 'dshpe-pe-rim', 'aria-hidden': 'true' }),
+          props.baseNote ? h('span', { className: 'dshpe-pe-base-note' }, props.baseNote) : null))
+    }
+
+    function PeGlass(props) {
+      const Tag = props.as || 'section'
+      const tagProps = { ...props }
+      delete tagProps.as
+      delete tagProps.className
+      delete tagProps.fxTilt
+      delete tagProps.children
+      const kids = Array.isArray(props.children) ? props.children : [props.children]
+      return h(Tag, {
+        ...tagProps,
+        className: 'dshpe-pe-glass' + (props.className ? ' ' + props.className : ''),
+        'data-dshpe-fx': 'surface',
+        'data-dshpe-tilt': String(typeof props.fxTilt === 'number' ? props.fxTilt : 1.25),
+      },
+        h('span', { className: 'dshpe-pe-glow', 'aria-hidden': 'true' }),
+        h('span', { className: 'dshpe-pe-rim', 'aria-hidden': 'true' }),
+        ...kids)
+    }
+
+    // Wrapper for calibration states after the tail entry: the stage owns the warm background + dark base.
+    function PeCalFrame(props) {
+      const panelProps = {
+        as: 'section', className: 'dshpe-pe-panel', 'aria-label': props.label, fxTilt: 1.0,
+      }
+      if (props.role) panelProps.role = props.role
+      if (props.busy) panelProps['aria-busy'] = 'true'
+      const kids = Array.isArray(props.children) ? props.children : [props.children]
+      return h('div', { className: 'dshpe-pe-turn' },
+        h(PeStage, { tone: 'panel' }, h(PeGlass, panelProps, ...kids)))
+    }
+
+    // Same two-spring model as the demo: center K=300 / C=21, width K=360 / C=25,
+    // stretch = min(44px, |velocity| × 0.042) added to the new tab width while moving.
+    class PeCapsuleSpring {
+      constructor(track, pill, tabs) {
+        this.track = track
+        this.pill = pill
+        this.tabs = tabs
+        this.K_POSITION = 300
+        this.C_POSITION = 21
+        this.K_WIDTH = 360
+        this.C_WIDTH = 25
+        this.STRETCH_PER_VELOCITY = 0.042
+        this.MAX_STRETCH = 44
+        this.center = 0
+        this.velocity = 0
+        this.width = 0
+        this.widthVelocity = 0
+        this.targetCenter = 0
+        this.targetWidth = 0
+        this.activeWidth = 0
+        this.raf = 0
+        this.lastTime = 0
+        this.running = false
+        this.tick = this.tick.bind(this)
+      }
+      measure(index) {
+        const tab = this.tabs[index]
+        return { center: tab.offsetLeft + tab.offsetWidth / 2, width: tab.offsetWidth }
+      }
+      jumpTo(index) {
+        const metrics = this.measure(index)
+        this.stop()
+        this.center = this.targetCenter = metrics.center
+        this.width = this.activeWidth = this.targetWidth = metrics.width
+        this.paint()
+      }
+      moveTo(index) {
+        if (!(index >= 0 && index < this.tabs.length)) return
+        const metrics = this.measure(index)
+        this.targetCenter = metrics.center
+        this.targetWidth = metrics.width
+        this.activeWidth = metrics.width
+        if (pePrefersReducedMotion()) { this.jumpTo(index); return }
+        if (!this.running) {
+          this.running = true
+          this.lastTime = performance.now()
+          this.raf = requestAnimationFrame(this.tick)
+        }
+      }
+      stop() {
+        if (this.raf) cancelAnimationFrame(this.raf)
+        this.raf = 0
+        this.running = false
+        this.velocity = 0
+        this.widthVelocity = 0
+      }
+      paint() {
+        this.pill.style.width = this.width.toFixed(2) + 'px'
+        this.pill.style.transform = 'translate3d(' + (this.center - this.width / 2).toFixed(2) + 'px, 0, 0)'
+      }
+      tick(now) {
+        if (!this.running) return
+        let seconds = (now - this.lastTime) / 1000
+        this.lastTime = now
+        if (!(seconds > 0)) seconds = 1 / 60
+        seconds = Math.min(seconds, 0.032)
+        const steps = Math.max(1, Math.ceil(seconds / 0.004))
+        const hStep = seconds / steps
+        for (let step = 0; step < steps; step += 1) {
+          const stretch = Math.min(this.MAX_STRETCH, Math.abs(this.velocity) * this.STRETCH_PER_VELOCITY)
+          const widthTarget = this.activeWidth + stretch
+          const centerAccel = -this.K_POSITION * (this.center - this.targetCenter) - this.C_POSITION * this.velocity
+          this.velocity += centerAccel * hStep
+          this.center += this.velocity * hStep
+          const widthAccel = -this.K_WIDTH * (this.width - widthTarget) - this.C_WIDTH * this.widthVelocity
+          this.widthVelocity += widthAccel * hStep
+          this.width += this.widthVelocity * hStep
+        }
+        this.width = Math.max(12, this.width)
+        this.paint()
+        const settled = Math.abs(this.center - this.targetCenter) < 0.12
+          && Math.abs(this.width - this.activeWidth) < 0.12
+          && Math.abs(this.velocity) < 1.2
+          && Math.abs(this.widthVelocity) < 1.2
+        if (settled) {
+          this.center = this.targetCenter
+          this.width = this.activeWidth
+          this.velocity = 0
+          this.widthVelocity = 0
+          this.running = false
+          this.raf = 0
+          this.paint()
+          return
+        }
+        this.raf = requestAnimationFrame(this.tick)
+      }
+    }
+
+    const usePeLayoutEffect = React.useLayoutEffect || React.useEffect
+    const usePeId = typeof React.useId === 'function' ? React.useId : function fallbackPeId() { return 'dshpe-pe' }
+
+    // View layers are absolutely positioned in a JS-sized stack, so hidden layers never add height or blank scroll space.
+    // - Narrow containers (the container query sets --dshpe-view-mode:narrow) flow naturally without the inner 60vh
+    //   scroll; the stack follows the active layer height and animates with a CSS height transition.
+    // - Wide containers reserve the comparison layer height for every view when it fits the surface max-height
+    //   (so switching 对照 → 原文 → 增强稿 causes no card-height change). When a long result exceeds that max-height,
+    //   the stack follows the active layer so single views do not leave a large blank area; the height transition
+    //   keeps that card-height change smooth.
+    function usePeViewStackHeight(stackRef, view) {
+      usePeLayoutEffect(() => {
+        const stack = stackRef.current
+        if (!stack) return undefined
+        const layers = Array.from(stack.children).filter(el => typeof el.className === 'string' && el.className.indexOf('dshpe-pe-view-layer') !== -1)
+        const apply = () => {
+          const active = layers.find(el => el.classList.contains('is-active'))
+          if (!active) return
+          let target = Math.ceil(active.getBoundingClientRect().height)
+          const narrow = window.getComputedStyle(stack).getPropertyValue('--dshpe-view-mode').trim() === 'narrow'
+          if (!narrow) {
+            const compare = layers.find(el => el.classList.contains('is-layer-compare'))
+            const body = stack.closest('.dshpe-pe-body')
+            const surface = stack.closest('.dshpe-pe-surface')
+            if (compare && body && surface) {
+              const compareHeight = Math.ceil(compare.getBoundingClientRect().height)
+              const gap = Number.parseFloat(window.getComputedStyle(body).rowGap) || 0
+              const viewWrap = stack.parentElement
+              const otherChildren = Array.from(body.children).filter(el => el !== viewWrap)
+              const otherHeight = otherChildren.reduce((sum, el) => sum + el.getBoundingClientRect().height, 0)
+                + gap * Math.max(0, body.children.length - 1)
+              const fixedOutside = surface.getBoundingClientRect().height - body.getBoundingClientRect().height
+              const maxHeight = Number.parseFloat(window.getComputedStyle(surface).maxHeight)
+              const compareFits = !Number.isFinite(maxHeight) || fixedOutside + otherHeight + compareHeight <= maxHeight + 1
+              if (compareFits) target = compareHeight
+            }
+          }
+          stack.style.height = target + 'px'
+        }
+        apply()
+        let observer = null
+        if (typeof ResizeObserver !== 'undefined') {
+          observer = new ResizeObserver(apply)
+          layers.forEach(el => observer.observe(el))
+        }
+        window.addEventListener('resize', apply)
+        return () => {
+          if (observer) observer.disconnect()
+          window.removeEventListener('resize', apply)
+        }
+      }, [view])
+    }
+
+    function PeViewTabs(props) {
+      const { active, onChange, t, baseId } = props
+      const menuRef = React.useRef(null)
+      const pillRef = React.useRef(null)
+      const tabsRef = React.useRef([])
+      const springRef = React.useRef(null)
+      const prevRef = React.useRef(active)
+      const indexOf = value => { const i = PE_VIEWS.indexOf(value); return i < 0 ? 0 : i }
+
+      usePeLayoutEffect(() => {
+        const track = menuRef.current
+        const pill = pillRef.current
+        const tabs = tabsRef.current.filter(Boolean)
+        if (!track || !pill || tabs.length !== PE_VIEWS.length) return undefined
+        const spring = new PeCapsuleSpring(track, pill, tabs)
+        springRef.current = spring
+        spring.jumpTo(indexOf(prevRef.current))
+        let observer = null
+        let onResize = null
+        const position = () => {
+          const current = springRef.current
+          if (!current) return
+          if (current.running) current.moveTo(indexOf(prevRef.current))
+          else current.jumpTo(indexOf(prevRef.current))
+        }
+        if (typeof ResizeObserver !== 'undefined') {
+          observer = new ResizeObserver(position)
+          observer.observe(track)
+          tabs.forEach(tab => observer.observe(tab))
+        } else if (typeof window !== 'undefined') {
+          onResize = position
+          window.addEventListener('resize', onResize)
+        }
+        return () => {
+          if (observer) observer.disconnect()
+          if (onResize) window.removeEventListener('resize', onResize)
+          if (springRef.current) springRef.current.stop()
+          springRef.current = null
+        }
+      }, [])
+
+      usePeLayoutEffect(() => {
+        if (prevRef.current === active) return
+        prevRef.current = active
+        if (springRef.current) springRef.current.moveTo(indexOf(active))
+      }, [active])
+
+      const handleKeyDown = (event, index) => {
+        let next = null
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % PE_VIEWS.length
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + PE_VIEWS.length) % PE_VIEWS.length
+        else if (event.key === 'Home') next = 0
+        else if (event.key === 'End') next = PE_VIEWS.length - 1
+        if (next === null) return
+        event.preventDefault()
+        if (PE_VIEWS[next] !== active) onChange(PE_VIEWS[next])
+        const nextTab = tabsRef.current[next]
+        if (nextTab) nextTab.focus({ preventScroll: true })
+      }
+
+      return h('div', { ref: menuRef, className: 'dshpe-pe-menu', role: 'tablist', 'aria-label': t('preview.viewAria') },
+        h('span', { ref: pillRef, className: 'dshpe-pe-pill', 'aria-hidden': 'true' }),
+        PE_VIEWS.map((view, index) => h('button', {
+          key: view, ref: el => { tabsRef.current[index] = el }, id: baseId + '-tab-' + view, type: 'button', role: 'tab',
+          'aria-selected': active === view ? 'true' : 'false', 'aria-controls': baseId + '-view',
+          tabIndex: active === view ? 0 : -1, className: 'dshpe-pe-tab' + (active === view ? ' is-active' : ''),
+          onClick: () => { if (active !== view) onChange(view) }, onKeyDown: event => handleKeyDown(event, index),
+        }, h('span', { className: 'dshpe-pe-tab-dot', 'aria-hidden': 'true' }), t(PE_VIEW_KEYS[view]))))
+    }
+
+    // Pointer FX on the real components: follow glow, a size-aware masked rim highlight, subtle 3D tilt and a smooth return.
+    function usePePointerFX(rootRef) {
+      const fxRef = React.useRef(null)
+      React.useEffect(() => {
+        const root = rootRef.current
+        if (!root) { fxRef.current = null; return undefined }
+        const cards = Array.from(root.querySelectorAll('[data-dshpe-fx]')).map(el => ({
+          el, isBase: el.getAttribute('data-dshpe-fx') === 'base',
+          tiltMax: Number.parseFloat(el.getAttribute('data-dshpe-tilt') || '2') || 2,
+          glow: el.querySelector('.dshpe-pe-glow'), rim: el.querySelector('.dshpe-pe-rim'),
+          nx: 0, ny: 0, tx: 0, ty: 0, lift: 0, targetLift: 0, rimOpacity: 0, targetRim: 0, hovering: false, rimRadius: 0,
+        })).filter(card => card.glow && card.rim)
+        if (!cards.length) { fxRef.current = null; return undefined }
+        const TILT_IN = 0.17, TILT_OUT = 0.085, LIFT_IN = 0.15, LIFT_OUT = 0.10, RIM_IN = 0.26, RIM_OUT = 0.11, NEAR_RADIUS = 150
+        const state = { root, cards, raf: 0, last: 0 }
+        for (const card of cards) card.rim.style.opacity = '0'
+
+        const writeTransform = card => {
+          if (card.nx === 0 && card.ny === 0 && card.lift === 0) { card.el.style.transform = ''; return }
+          card.el.style.transform = 'perspective(1200px) rotateX(' + (-card.ny * card.tiltMax).toFixed(3)
+            + 'deg) rotateY(' + (card.nx * card.tiltMax).toFixed(3)
+            + 'deg) translate3d(0, ' + (-card.lift).toFixed(2) + 'px, 0)'
+        }
+        const sendToRest = card => {
+          card.tx = 0; card.ty = 0; card.targetLift = 0; card.targetRim = 0
+          if (card.hovering) { card.hovering = false; card.el.classList.remove('is-hover') }
+        }
+        const frame = now => {
+          let frames = (now - state.last) / 16.667
+          state.last = now
+          if (!(frames > 0)) frames = 1
+          frames = Math.min(frames, 2.5)
+          let active = false
+          for (const card of cards) {
+            const easeTilt = 1 - Math.pow(1 - (card.hovering ? TILT_IN : TILT_OUT), frames)
+            const easeLift = 1 - Math.pow(1 - (card.hovering ? LIFT_IN : LIFT_OUT), frames)
+            const easeRim = 1 - Math.pow(1 - (card.targetRim > card.rimOpacity ? RIM_IN : RIM_OUT), frames)
+            card.nx += (card.tx - card.nx) * easeTilt
+            card.ny += (card.ty - card.ny) * easeTilt
+            card.lift += (card.targetLift - card.lift) * easeLift
+            card.rimOpacity += (card.targetRim - card.rimOpacity) * easeRim
+            if (Math.abs(card.tx - card.nx) < 0.0008) card.nx = card.tx
+            if (Math.abs(card.ty - card.ny) < 0.0008) card.ny = card.ty
+            if (Math.abs(card.targetLift - card.lift) < 0.02) card.lift = card.targetLift
+            if (Math.abs(card.targetRim - card.rimOpacity) < 0.002) card.rimOpacity = card.targetRim
+            if (card.nx !== card.tx || card.ny !== card.ty || card.lift !== card.targetLift || card.rimOpacity !== card.targetRim) active = true
+            writeTransform(card)
+            card.rim.style.opacity = card.rimOpacity.toFixed(3)
+          }
+          if (active) { state.raf = requestAnimationFrame(frame); return }
+          state.raf = 0
+          for (const card of cards) {
+            card.nx = card.tx; card.ny = card.ty; card.lift = card.targetLift; card.rimOpacity = card.targetRim
+            writeTransform(card)
+            card.rim.style.opacity = card.rimOpacity.toFixed(3)
+          }
+        }
+        const kick = () => {
+          if (state.raf || pePrefersReducedMotion()) return
+          state.last = performance.now()
+          state.raf = requestAnimationFrame(frame)
+        }
+        const handleMove = event => {
+          if (!event || event.pointerType === 'touch') return
+          if (pePrefersReducedMotion()) { for (const card of cards) sendToRest(card); return }
+          const targetEl = event.target && event.target.closest ? event.target.closest('[data-dshpe-fx]') : null
+          const hitCard = cards.find(card => card.el === targetEl) || null
+          const x = event.clientX, y = event.clientY
+          for (const card of cards) {
+            const rect = card.el.getBoundingClientRect()
+            const rimRadius = Math.round((Math.max(rect.width, rect.height) / 2) * 1.35)
+            if (card.rimRadius !== rimRadius) {
+              card.rimRadius = rimRadius
+              card.el.style.setProperty('--rim-r', rimRadius + 'px')
+            }
+            if (card === hitCard) {
+              if (!card.hovering) { card.hovering = true; card.el.classList.add('is-hover') }
+              card.tx = Math.max(-1, Math.min(1, (x - (rect.left + rect.width / 2)) / (rect.width / 2)))
+              card.ty = Math.max(-1, Math.min(1, (y - (rect.top + rect.height / 2)) / (rect.height / 2)))
+              card.targetLift = card.isBase ? 0 : 2.25
+              card.targetRim = 1
+              card.el.style.setProperty('--rim-x', (x - rect.left).toFixed(1) + 'px')
+              card.el.style.setProperty('--rim-y', (y - rect.top).toFixed(1) + 'px')
+              card.el.style.setProperty('--mx', (x - rect.left).toFixed(1) + 'px')
+              card.el.style.setProperty('--my', (y - rect.top).toFixed(1) + 'px')
+              continue
+            }
+            if (card.hovering) { card.hovering = false; card.el.classList.remove('is-hover') }
+            card.tx = 0; card.ty = 0; card.targetLift = 0
+            if (card.isBase) { card.targetRim = 0; continue }
+            const dx = x < rect.left ? rect.left - x : x > rect.right ? x - rect.right : 0
+            const dy = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
+            const distance = Math.hypot(dx, dy)
+            if (distance < NEAR_RADIUS) {
+              const strength = 1 - distance / NEAR_RADIUS
+              card.targetRim = 0.68 * strength * strength
+              card.el.style.setProperty('--rim-x', (Math.max(rect.left, Math.min(rect.right, x)) - rect.left).toFixed(1) + 'px')
+              card.el.style.setProperty('--rim-y', (Math.max(rect.top, Math.min(rect.bottom, y)) - rect.top).toFixed(1) + 'px')
+            } else {
+              card.targetRim = 0
+            }
+          }
+          kick()
+        }
+        const handleLeave = () => {
+          for (const card of cards) sendToRest(card)
+          kick()
+        }
+        const handleBlur = () => {
+          if (!cards.some(card => card.hovering)) return
+          for (const card of cards) sendToRest(card)
+          kick()
+        }
+        state.handleMove = handleMove
+        state.handleLeave = handleLeave
+        if (typeof window !== 'undefined') window.addEventListener('blur', handleBlur)
+        fxRef.current = state
+        return () => {
+          if (typeof window !== 'undefined') window.removeEventListener('blur', handleBlur)
+          if (state.raf) cancelAnimationFrame(state.raf)
+          for (const card of cards) {
+            card.el.classList.remove('is-hover')
+            card.el.style.transform = ''
+            for (const prop of ['--mx', '--my', '--rim-r', '--rim-x', '--rim-y']) card.el.style.removeProperty(prop)
+            card.rim.style.opacity = '0'
+          }
+          if (fxRef.current === state) fxRef.current = null
+        }
+      })
+      return {
+        onPointerMove(event) { const state = fxRef.current; if (state && state.handleMove) state.handleMove(event) },
+        onPointerLeave() { const state = fxRef.current; if (state && state.handleLeave) state.handleLeave() },
+        onPointerCancel() { const state = fxRef.current; if (state && state.handleLeave) state.handleLeave() },
+      }
+    }
+
+    function PePane(props) {
+      const enhanced = props.kind === 'enhanced'
+      return h('article', { className: 'dshpe-pe-pane dshpe-pe-pane--' + (enhanced ? 'enhanced' : 'original') + (props.single ? ' dshpe-pe-pane--single' : '') },
+        h('header', { className: 'dshpe-pe-pane-head' },
+          h('span', { className: 'dshpe-pe-pane-label' },
+            h('span', { className: 'dshpe-pe-index' + (enhanced ? ' is-accent' : '') }, enhanced ? '02' : '01'),
+            props.label),
+          enhanced ? h('span', { className: 'dshpe-pe-flag', 'aria-hidden': 'true' }, h(SparkleIcon, { size: 11 })) : null),
+        h('pre', { className: 'dshpe-pe-copy' }, props.text))
+    }
+
+    function EnhancePreview(props) {
+      const { result, metaChips, t, onApply, onRegenerate, onCancel } = props
+      const [view, setView] = React.useState('compare')
+      const baseId = 'dshpe-pe-' + String(usePeId()).replace(/[^a-zA-Z0-9_-]/g, '')
+      const bodyRef = React.useRef(null)
+      const stackRef = React.useRef(null)
+      usePeViewStackHeight(stackRef, view)
+      usePeLayoutEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = 0 }, [view])
+      const layer = (name, content) => h('div', {
+        key: name, className: 'dshpe-pe-view-layer is-layer-' + name + (view === name ? ' is-active' : ''),
+        'aria-hidden': view === name ? undefined : 'true',
+      }, content)
+      const pane = (kind, single) => h(PePane, {
+        kind, single, label: t(kind === 'original' ? 'preview.original' : 'preview.enhanced'),
+        text: kind === 'original' ? result.original : result.enhanced,
+      })
+      return h('div', { className: 'dshpe-dock-wrap' },
+        h(PeStage, {
+          tone: 'preview',
+          baseNote: h(React.Fragment, null,
+            h(PeIcon, { name: 'shield', size: 14 }),
+            h('span', null, t('preview.applyHint')),
+            h('span', { className: 'dshpe-pe-base-mark', 'aria-hidden': 'true' }, h(SparkleIcon, { size: 13 }))),
+        },
+          h(PeGlass, { as: 'section', className: 'dshpe-pe-surface', 'aria-label': t('preview.title'), fxTilt: 1.25 },
+            h('header', { className: 'dshpe-pe-head' },
+              h('div', { className: 'dshpe-pe-heading' },
+                h('div', { className: 'dshpe-pe-title-row' },
+                  h('span', { className: 'dshpe-pe-title-mark', 'aria-hidden': 'true' }, h(SparkleIcon, { size: 16 })),
+                  h('h2', { className: 'dshpe-pe-title' }, t('preview.title')),
+                  h('span', { className: 'dshpe-pe-state' }, h('i', { 'aria-hidden': 'true' }), h('span', null, t('preview.enhancedBadge')))),
+                h('p', { className: 'dshpe-pe-subtitle' }, t('preview.subtitle'))),
+              h(PeViewTabs, { active: view, onChange: setView, t, baseId })),
+            h('div', { ref: bodyRef, className: 'dshpe-pe-body', tabIndex: 0, role: 'group', 'aria-label': t('preview.bodyAria') },
+              h('div', { className: 'dshpe-pe-insight' },
+                h('span', { className: 'dshpe-pe-insight-icon', 'aria-hidden': 'true' }, h(SparkleIcon, { size: 15 })),
+                h('div', { className: 'dshpe-pe-insight-copy' },
+                  h('p', { className: 'dshpe-pe-micro' }, t('preview.understanding')),
+                  h('p', { className: 'dshpe-pe-insight-text' }, result.understanding))),
+              h('div', { id: baseId + '-view', role: 'tabpanel', 'aria-labelledby': baseId + '-tab-' + view, className: 'dshpe-pe-view' },
+                h('div', { ref: stackRef, className: 'dshpe-pe-view-stack is-view-' + view },
+                  layer('compare', h('div', { className: 'dshpe-pe-compare' },
+                    pane('original', false),
+                    h('span', { className: 'dshpe-pe-arrow', 'aria-hidden': 'true' }, h(PeIcon, { name: 'arrowRight', size: 15 })),
+                    pane('enhanced', false))),
+                  layer('original', pane('original', true)),
+                  layer('enhanced', pane('enhanced', true)))),
+              h('ul', { className: 'dshpe-pe-meta' }, metaChips)),
+            h('footer', { className: 'dshpe-pe-foot' },
+              h('div', { className: 'dshpe-pe-actions' },
+                h('button', { type: 'button', className: 'dshpe-pe-btn dshpe-pe-btn--primary', onClick: onApply },
+                  h(SparkleIcon, { size: 15 }), t('action.apply')),
+                h('button', { type: 'button', className: 'dshpe-pe-btn dshpe-pe-btn--glass', onClick: onRegenerate },
+                  h(PeIcon, { name: 'refresh', size: 14 }), t('preview.regenerate')),
+                h('button', { type: 'button', className: 'dshpe-pe-btn dshpe-pe-btn--quiet', onClick: onCancel },
+                  t('preview.cancel')))))))
     }
 
     // ───────────────────────────── draft classification ─────────────────────────────
@@ -659,12 +1173,15 @@ window.__ModuleLoader__.load({
 
     // ───────────────────────────── preview card above the composer ─────────────────────────────
     function AppliedStrip(props) {
-      const { applied, onRevert, t } = props
+      const { onRevert, t } = props
       return h('div', { className: 'dshpe-dock-wrap' },
-        h('div', { className: 'dshpe-applied', role: 'status', 'aria-live': 'polite' },
-          h('span', { className: 'dshpe-applied-dot', 'aria-hidden': 'true' }),
-          h('span', null, t('applied.status')),
-          h('button', { type: 'button', className: 'dshpe-linkbtn', onClick: onRevert }, t('action.revert'))))
+        h(PeStage, { tone: 'applied' },
+          h(PeGlass, { as: 'div', role: 'status', 'aria-live': 'polite', className: 'dshpe-pe-applied', fxTilt: 1.2 },
+            h('span', { className: 'dshpe-pe-applied-dot', 'aria-hidden': 'true' }),
+            h('span', { className: 'dshpe-pe-applied-text' }, t('applied.status')),
+            h('span', { className: 'dshpe-pe-applied-spacer' }),
+            h('button', { type: 'button', className: 'dshpe-pe-revert', onClick: onRevert },
+              h(PeIcon, { name: 'undo', size: 13 }), t('action.revert')))))
     }
 
     function PreviewDock(props) {
@@ -699,25 +1216,33 @@ window.__ModuleLoader__.load({
 
       if (state.status === 'loading') {
         return h('div', { className: 'dshpe-dock-wrap' },
-          h('section', { className: 'dshpe-card', 'aria-label': t('preview.title'), 'aria-busy': 'true' },
-            h('div', { className: 'dshpe-loading' },
-              h(Spinner),
-              h('div', { className: 'dshpe-loading-text' },
-                h('div', null, t('preview.loadingTitle')),
-                h('span', { className: 'dshpe-loading-sub' }, t('preview.loadingHint'))),
-              h('button', { type: 'button', className: 'dshpe-btn', onClick: () => store.cancel() }, t('preview.cancel')))))
+          h(PeStage, { tone: 'loading' },
+            h(PeGlass, { as: 'section', className: 'dshpe-pe-surface dshpe-pe-surface--compact', 'aria-label': t('preview.title'), 'aria-busy': 'true', fxTilt: 1.0 },
+              h('div', { className: 'dshpe-pe-compact-head' },
+                h('span', { className: 'dshpe-pe-title-mark', 'aria-hidden': 'true' }, h(SparkleIcon, { size: 15 })),
+                h('span', { className: 'dshpe-pe-compact-title' }, t('preview.title'))),
+              h('div', { className: 'dshpe-pe-loading' },
+                h(Spinner),
+                h('div', { className: 'dshpe-pe-loading-copy' },
+                  h('p', { className: 'dshpe-pe-loading-title' }, t('preview.loadingTitle')),
+                  h('p', { className: 'dshpe-pe-loading-sub' }, t('preview.loadingHint'))),
+                h('button', { type: 'button', className: 'dshpe-pe-btn dshpe-pe-btn--glass', onClick: () => store.cancel() }, t('preview.cancel'))))))
       }
 
       if (state.status === 'error') {
         const kindNow = classifyDraft({ draft, phase, claim, attachmentIds, occurrences })
         const retryable = kindNow === 'plain'
         return h('div', { className: 'dshpe-dock-wrap' },
-          h('section', { className: 'dshpe-card', role: 'alert', 'aria-label': t('preview.title') },
-            h('div', { className: 'dshpe-head' }, h('div', { className: 'dshpe-title' }, h(SparkleIcon, { size: 14 }), t('error.title'))),
-            h('div', { className: 'dshpe-error-text' }, errorText(state.error, t)),
-            h('div', { className: 'dshpe-foot' },
-              retryable ? h('button', { type: 'button', className: 'dshpe-primary', onClick: () => { void runEnhance(store, draft, draftRev) } }, t('error.retry')) : null,
-              h('button', { type: 'button', className: 'dshpe-btn', onClick: () => store.dismiss() }, t('error.close')))))
+          h(PeStage, { tone: 'error' },
+            h(PeGlass, { as: 'section', role: 'alert', className: 'dshpe-pe-surface dshpe-pe-surface--compact', 'aria-label': t('preview.title'), fxTilt: 1.0 },
+              h('div', { className: 'dshpe-pe-compact-head' },
+                h('span', { className: 'dshpe-pe-title-mark', 'aria-hidden': 'true' }, h(PeIcon, { name: 'info', size: 15 })),
+                h('span', { className: 'dshpe-pe-compact-title' }, t('error.title'))),
+              h('p', { className: 'dshpe-pe-error-text' }, errorText(state.error, t)),
+              h('div', { className: 'dshpe-pe-foot dshpe-pe-foot--end' },
+                h('div', { className: 'dshpe-pe-actions' },
+                  retryable ? h('button', { type: 'button', className: 'dshpe-pe-btn dshpe-pe-btn--primary', onClick: () => { void runEnhance(store, draft, draftRev) } }, t('error.retry')) : null,
+                  h('button', { type: 'button', className: 'dshpe-pe-btn dshpe-pe-btn--glass', onClick: () => store.dismiss() }, t('error.close')))))))
       }
 
       if (state.status === 'preview' && state.result && !stale) {
@@ -726,33 +1251,18 @@ window.__ModuleLoader__.load({
         const aux = meta.auxModel || {}
         const auxLabel = [aux.provider, aux.model].filter(Boolean).join('/') + (aux.reasoningEffort ? ' · ' + aux.reasoningEffort : '')
         const metaChips = []
-        metaChips.push(h('span', { key: 'archive', className: 'dshpe-chipmeta' },
+        metaChips.push(h('li', { key: 'archive', className: 'dshpe-pe-chipmeta' },
           meta.archiveApplied
             ? tr(t, meta.archiveKind === 'baseline' ? 'preview.metaArchiveBaseline' : 'preview.metaArchive', { version: meta.archiveVersion ?? '?' })
             : t('preview.metaGeneric')))
-        if (meta.targetModel) metaChips.push(h('span', { key: 'target', className: 'dshpe-chipmeta' }, tr(t, 'preview.metaTarget', { target: meta.targetModel })))
-        if (auxLabel) metaChips.push(h('span', { key: 'aux', className: 'dshpe-chipmeta', title: auxLabel }, tr(t, 'preview.metaAux', { model: auxLabel })))
-        return h('div', { className: 'dshpe-dock-wrap' },
-          h('section', { className: 'dshpe-card', 'aria-label': t('preview.title') },
-            h('div', { className: 'dshpe-head' },
-              h('div', { className: 'dshpe-title' }, h(SparkleIcon, { size: 14 }), t('preview.title')),
-              h('div', { className: 'dshpe-meta' }, metaChips)),
-            h('div', { className: 'dshpe-body', tabIndex: 0 },
-              h('div', { className: 'dshpe-section' },
-                h('div', { className: 'dshpe-label' }, t('preview.understanding')),
-                h('div', { className: 'dshpe-understanding' }, result.understanding)),
-              h('div', { className: 'dshpe-cols' },
-                h('div', { className: 'dshpe-col' },
-                  h('div', { className: 'dshpe-label' }, t('preview.original')),
-                  h('pre', { className: 'dshpe-text' }, result.original)),
-                h('div', { className: 'dshpe-col dshpe-col-enhanced' },
-                  h('div', { className: 'dshpe-label' }, t('preview.enhanced'), h('span', { className: 'dshpe-badge' }, t('preview.enhancedBadge'))),
-                  h('pre', { className: 'dshpe-text' }, result.enhanced)))),
-            h('div', { className: 'dshpe-foot' },
-              h('button', { type: 'button', className: 'dshpe-primary', onClick: applyResult }, t('action.apply')),
-              h('button', { type: 'button', className: 'dshpe-btn', onClick: () => { void runEnhance(store, result.original, result.rev) } }, t('preview.regenerate')),
-              h('button', { type: 'button', className: 'dshpe-linkbtn', onClick: () => store.dismiss() }, t('preview.cancel')),
-              h('span', { className: 'dshpe-foot-hint' }, t('preview.applyHint')))))
+        if (meta.targetModel) metaChips.push(h('li', { key: 'target', className: 'dshpe-pe-chipmeta' }, tr(t, 'preview.metaTarget', { target: meta.targetModel })))
+        if (auxLabel) metaChips.push(h('li', { key: 'aux', className: 'dshpe-pe-chipmeta', title: auxLabel }, tr(t, 'preview.metaAux', { model: auxLabel })))
+        return h(EnhancePreview, {
+          result, metaChips, t,
+          onApply: applyResult,
+          onRegenerate: () => { void runEnhance(store, result.original, result.rev) },
+          onCancel: () => store.dismiss(),
+        })
       }
 
       if (applied && applied.rev !== null && draft === applied.enhanced && draftRev === applied.rev) {
@@ -962,19 +1472,26 @@ window.__ModuleLoader__.load({
 
       if (phase === 'idle') {
         if (status.calibratedVersion != null) {
-          return h('div', { className: 'dshpe-tail', role: 'status', 'aria-live': 'polite' },
-            h('span', { className: 'dshpe-tail-done' },
-              h('span', { className: 'dshpe-done-tag' }, h(SparkleIcon, { size: 12 }), tr(t, 'calibration.done', { version: status.calibratedVersion })),
-              status.calibratedIsCurrent
-                ? h('span', null, t('calibration.doneCurrent'))
-                : h('span', null, tr(t, 'calibration.doneNotCurrent', { active: activeVersion }))))
+          return h('div', { className: 'dshpe-pe-turn' },
+            h(PeStage, { tone: 'tail' },
+              h(PeGlass, { as: 'div', role: 'status', 'aria-live': 'polite', className: 'dshpe-pe-tail', fxTilt: 1.2 },
+                h('span', { className: 'dshpe-pe-tail-mark dshpe-pe-tail-mark--done', 'aria-hidden': 'true' }, h(PeIcon, { name: 'check', size: 15 })),
+                h('div', { className: 'dshpe-pe-tail-copy' },
+                  h('strong', { className: 'dshpe-pe-tail-title' }, tr(t, 'calibration.done', { version: status.calibratedVersion })),
+                  h('span', { className: 'dshpe-pe-tail-sub' }, status.calibratedIsCurrent
+                    ? t('calibration.doneCurrent')
+                    : tr(t, 'calibration.doneNotCurrent', { active: activeVersion }))))))
         }
-        return h('div', { className: 'dshpe-tail' },
-          h('span', { className: 'dshpe-tail-note' }, tr(t, 'calibration.usedEnhanced', { version: variant })),
-          h('button', {
-            type: 'button', className: 'dshpe-chip', title: t('calibration.openTitle'),
-            onClick: () => { setPhase('confirm'); requestAuxPreview() },
-          }, h(SparkleIcon, { size: 12 }), t('calibration.open')))
+        return h('div', { className: 'dshpe-pe-turn' },
+          h(PeStage, { tone: 'tail' },
+            h(PeGlass, { as: 'div', className: 'dshpe-pe-tail', fxTilt: 1.2 },
+              h('span', { className: 'dshpe-pe-tail-mark', 'aria-hidden': 'true' }, h(SparkleIcon, { size: 15 })),
+              h('div', { className: 'dshpe-pe-tail-copy' },
+                h('strong', { className: 'dshpe-pe-tail-title' }, tr(t, 'calibration.usedEnhanced', { version: variant }))),
+              h('button', {
+                type: 'button', className: 'dshpe-pe-tail-cta', title: t('calibration.openTitle'),
+                onClick: () => { setPhase('confirm'); requestAuxPreview() },
+              }, h('span', null, t('calibration.open')), h(PeIcon, { name: 'arrowRight', size: 14 })))))
       }
 
       if (phase === 'confirm') {
@@ -995,7 +1512,7 @@ window.__ModuleLoader__.load({
         } else {
           auxItem = h('li', { className: 'dshpe-li-loading' }, t('calibration.scopeAuxLoading'))
         }
-        return h('section', { className: 'dshpe-cal', 'aria-label': t('calibration.confirmTitle') },
+        return h(PeCalFrame, { label: t('calibration.confirmTitle') },
           h('div', { className: 'dshpe-cal-title' }, h(SparkleIcon, { size: 14 }), t('calibration.confirmTitle')),
           h('p', { className: 'dshpe-cal-lead' }, tr(t, 'calibration.confirmLead', { target: TARGET_LABEL })),
           h('ul', { className: 'dshpe-list' },
@@ -1016,7 +1533,7 @@ window.__ModuleLoader__.load({
       }
 
       if (phase === 'loading') {
-        return h('section', { className: 'dshpe-cal', 'aria-label': t('calibration.running'), 'aria-busy': 'true' },
+        return h(PeCalFrame, { label: t('calibration.running'), busy: true },
           h('div', { className: 'dshpe-loading' },
             h(Spinner),
             h('div', { className: 'dshpe-loading-text' },
@@ -1034,7 +1551,7 @@ window.__ModuleLoader__.load({
         const chips = [h('span', { key: 'meta', className: 'dshpe-chipmeta' }, tr(t, 'calibration.draftMeta', { base: proposal.baseVersion, next, turn: turnNo }))]
         if (auxLabel) chips.push(h('span', { key: 'aux', className: 'dshpe-chipmeta' }, tr(t, 'calibration.draftAux', { model: auxLabel })))
         if (!proposal.changed) {
-          return h('section', { className: 'dshpe-cal', 'aria-label': t('calibration.draftTitle') },
+          return h(PeCalFrame, { label: t('calibration.draftTitle') },
             h('div', { className: 'dshpe-head' },
               h('div', { className: 'dshpe-cal-title' }, h(SparkleIcon, { size: 14 }), t('calibration.draftTitle')),
               h('div', { className: 'dshpe-meta' }, chips)),
@@ -1044,7 +1561,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dshpe-foot' },
               h('button', { type: 'button', className: 'dshpe-primary', onClick: discard }, t('calibration.noChangeClose'))))
         }
-        return h('section', { className: 'dshpe-cal', 'aria-label': t('calibration.draftTitle') },
+        return h(PeCalFrame, { label: t('calibration.draftTitle') },
           h('div', { className: 'dshpe-head' },
             h('div', { className: 'dshpe-cal-title' }, h(SparkleIcon, { size: 14 }), t('calibration.draftTitle')),
             h('div', { className: 'dshpe-meta' }, chips)),
@@ -1061,7 +1578,7 @@ window.__ModuleLoader__.load({
 
       if (phase === 'error') {
         const conflict = errorStage === 'save' && error && error.code === 'VERSION_CONFLICT'
-        return h('section', { className: 'dshpe-cal', role: 'alert', 'aria-label': t('calibration.errTitle') },
+        return h(PeCalFrame, { label: t('calibration.errTitle'), role: 'alert' },
           h('div', { className: 'dshpe-cal-title' }, t('calibration.errTitle')),
           h('div', { className: 'dshpe-error-text' }, errorText(error, t)),
           conflict ? h('p', { className: 'dshpe-note' }, t('calibration.conflictHint')) : null,
@@ -1297,6 +1814,233 @@ window.__ModuleLoader__.load({
 .dshpe-version-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .dshpe-ops{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
 .dshpe-card,.dshpe-cal,.dshpe-settings,.dshpe-applied{background:linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1)),linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1)),linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1)),var(--dsw-alias-bg-base);-webkit-backdrop-filter:blur(14px) saturate(1.05);backdrop-filter:blur(14px) saturate(1.05)}
+
+/* ── Prompt Atelier conversation UI: preview dock, applied strip, calibration tail ── */
+.dshpe-trigger .dshpe-spark{color:#FF7A3D}
+.dshpe-trigger:focus-visible{outline-color:#FF7A3D}
+.dshpe-pe-stage{--dshpe-accent:#FF7A3D;--dshpe-accent-rgb:255,122,61;--dshpe-ink:#2b1a12;--dshpe-ink-soft:rgba(48,29,18,.9);--dshpe-ink-muted:rgba(52,31,20,.86);--dshpe-ink-faint:rgba(62,38,23,.74);--dshpe-radius:28px;--dshpe-base-top:60%;color-scheme:light;position:relative;box-sizing:border-box;width:100%;max-width:860px;margin:0 auto;padding:10px 14px 34px;overflow:hidden;isolation:isolate;container-type:inline-size;container-name:dshpe-stage;border-radius:var(--dshpe-radius);color:var(--dshpe-ink);background:radial-gradient(110% 120% at 8% -12%,#fff2e7 0%,rgba(255,235,219,0) 62%),radial-gradient(92% 110% at 102% 6%,#ffc4a0 0%,rgba(255,196,160,0) 62%),radial-gradient(110% 130% at 50% 112%,#ffad7e 0%,rgba(255,173,126,0) 66%),linear-gradient(135deg,#ffe3cf 0%,#f7be9e 46%,#ffcead 100%);box-shadow:0 30px 64px -36px rgba(55,22,8,.62),0 8px 22px -16px rgba(55,22,8,.3),inset 0 1px 0 rgba(255,255,255,.62);font-family:"Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;font-size:13px;line-height:1.5;letter-spacing:normal;text-align:left}
+.dshpe-pe-stage--applied,.dshpe-pe-stage--tail{--dshpe-base-top:40%}
+.dshpe-pe-stage--loading,.dshpe-pe-stage--error{--dshpe-base-top:44%}
+.dshpe-pe-stage--panel{--dshpe-base-top:57%}
+.dshpe-pe-stage--preview{--dshpe-base-top:calc(100% - 96px);padding-bottom:52px}
+.dshpe-pe-stage::before,.dshpe-pe-stage::after{content:"";position:absolute;z-index:0;border-radius:50%;pointer-events:none;filter:blur(34px);opacity:.78}
+.dshpe-pe-stage::before{width:420px;height:320px;left:-140px;top:-180px;background:radial-gradient(circle at 45% 45%,rgba(255,249,241,.97),rgba(255,222,198,.62) 50%,rgba(255,212,180,0) 72%)}
+.dshpe-pe-stage::after{width:320px;height:280px;right:-110px;top:12%;background:radial-gradient(circle at 42% 42%,rgba(255,193,150,.82),rgba(255,168,121,.34) 48%,rgba(255,168,121,0) 72%);opacity:.62}
+.dshpe-pe-stage--preview::before{animation:dshpe-pe-drift-a 26s ease-in-out infinite alternate}
+.dshpe-pe-stage--preview::after{animation:dshpe-pe-drift-b 32s ease-in-out infinite alternate}
+@keyframes dshpe-pe-drift-a{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(28px,16px,0) scale(1.08)}}
+@keyframes dshpe-pe-drift-b{from{transform:translate3d(0,0,0) scale(1.04)}to{transform:translate3d(-24px,14px,0) scale(.94)}}
+.dshpe-pe-base{position:absolute;z-index:1;left:4px;right:4px;top:var(--dshpe-base-top);bottom:4px;overflow:hidden;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.13);background:radial-gradient(60% 160% at 8% 112%,rgba(255,122,61,.24) 0%,rgba(255,122,61,0) 66%),radial-gradient(45% 130% at 96% 0%,rgba(255,176,125,.13) 0%,rgba(255,176,125,0) 72%),linear-gradient(135deg,#34231b 0%,#21140e 50%,#2c1a13 100%);box-shadow:0 26px 48px -26px rgba(46,19,4,.66),inset 0 1px 0 rgba(255,255,255,.16);transition:box-shadow .45s cubic-bezier(.2,.8,.2,1),border-color .45s ease}
+.dshpe-pe-glass{position:relative;z-index:2;box-sizing:border-box;min-width:0;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.78);color:var(--dshpe-ink);background:linear-gradient(140deg,rgba(255,255,255,.7) 0%,rgba(255,248,242,.52) 48%,rgba(255,247,240,.6) 100%);box-shadow:0 30px 64px -36px rgba(113,52,23,.46),0 8px 22px -14px rgba(115,54,25,.17),inset 0 1px 0 rgba(255,255,255,.84);-webkit-backdrop-filter:blur(26px) saturate(145%);backdrop-filter:blur(26px) saturate(145%);transition:box-shadow .45s cubic-bezier(.2,.8,.2,1),border-color .45s ease}
+.dshpe-pe-glass.is-hover{border-color:rgba(255,255,255,.95);box-shadow:0 38px 72px -34px rgba(105,46,19,.44),0 14px 30px -18px rgba(115,53,23,.22),inset 0 1px 0 rgba(255,255,255,.92)}
+.dshpe-pe-base.is-hover{border-color:rgba(255,255,255,.23);box-shadow:0 30px 58px -26px rgba(45,19,4,.74),inset 0 1px 0 rgba(255,255,255,.2)}
+[data-dshpe-fx] > .dshpe-pe-glow{position:absolute;inset:0;z-index:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .36s ease;background:radial-gradient(260px circle at var(--mx,50%) var(--my,50%),rgba(255,255,255,.9) 0%,rgba(255,222,196,.52) 24%,rgba(255,122,61,.18) 50%,rgba(255,122,61,0) 74%)}
+[data-dshpe-fx].is-hover > .dshpe-pe-glow{opacity:1}
+[data-dshpe-fx] > .dshpe-pe-rim{position:absolute;inset:0;z-index:5;padding:1.4px;border-radius:inherit;pointer-events:none;opacity:0;background:radial-gradient(var(--rim-r,260px) circle at var(--rim-x,50%) var(--rim-y,50%),rgba(255,255,255,1) 0%,rgba(255,238,222,.98) 20%,rgba(255,255,255,.78) 44%,rgba(255,255,255,0) 78%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}
+.dshpe-pe-base > .dshpe-pe-glow{background:radial-gradient(320px circle at var(--mx,50%) var(--my,50%),rgba(255,176,128,.26) 0%,rgba(255,122,61,.11) 42%,rgba(255,122,61,0) 72%)}
+.dshpe-pe-base > .dshpe-pe-rim{background:radial-gradient(240px circle at var(--rim-x,50%) var(--rim-y,50%),rgba(255,221,194,.98) 0%,rgba(255,166,112,.58) 27%,rgba(255,255,255,0) 72%)}
+.dshpe-pe-base > .dshpe-pe-base-note{position:absolute;z-index:2;left:28px;right:28px;bottom:13px;display:flex;align-items:center;gap:8px;color:rgba(255,243,233,.9);font-family:"Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-size:11.5px;font-weight:500;line-height:1.45;letter-spacing:.01em;white-space:normal;pointer-events:none}
+.dshpe-pe-base-note .dshpe-pe-ic{flex:none;color:var(--dshpe-accent)}
+.dshpe-pe-base-mark{flex:none;margin-left:auto;display:inline-flex;color:var(--dshpe-accent);opacity:.8}
+[data-dshpe-fx] > :not(.dshpe-pe-glow):not(.dshpe-pe-rim):not(.dshpe-pe-base-note){position:relative;z-index:1}
+.dshpe-pe-surface{--dshpe-surface-pb:22px;display:flex;flex-direction:column;max-height:min(60vh,760px);overflow:hidden;padding:22px 26px var(--dshpe-surface-pb);font-size:13px}
+.dshpe-pe-stage--preview .dshpe-pe-surface{--dshpe-surface-pb:46px}
+.dshpe-pe-surface--compact{max-height:none;padding:17px 22px 18px;background:linear-gradient(140deg,rgba(255,255,255,.84) 0%,rgba(255,248,242,.72) 48%,rgba(255,247,240,.78) 100%)}
+.dshpe-pe-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 16px;flex:none}
+.dshpe-pe-heading{flex:1 1 340px;min-width:0}
+.dshpe-pe-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.dshpe-pe-title-mark{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:var(--dshpe-radius);background:var(--dshpe-accent);color:var(--dshpe-ink);box-shadow:0 7px 14px -7px rgba(var(--dshpe-accent-rgb),.72),inset 0 1px 0 rgba(255,255,255,.4)}
+.dshpe-pe-title-mark .dshpe-spark{color:var(--dshpe-ink)}
+.dshpe-pe-title{margin:0;padding:0;color:var(--dshpe-ink);font-size:18px;font-weight:650;line-height:1.3;letter-spacing:-.015em;white-space:nowrap}
+.dshpe-pe-state{display:inline-flex;align-items:center;gap:5px;min-height:24px;padding:0 9px;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.6);background:rgba(255,255,255,.28);color:var(--dshpe-ink-muted);font-size:10.3px;font-weight:600;line-height:1;white-space:nowrap}
+.dshpe-pe-state i{width:6px;height:6px;flex:none;border-radius:50%;background:var(--dshpe-accent);box-shadow:0 0 0 3px rgba(var(--dshpe-accent-rgb),.13)}
+.dshpe-pe-subtitle{max-width:510px;margin:7px 0 0;color:var(--dshpe-ink-muted);font-size:12.2px;line-height:1.55}
+.dshpe-pe-compact-head{display:flex;align-items:center;gap:8px;min-width:0}
+.dshpe-pe-compact-title{color:var(--dshpe-ink);font-size:15px;font-weight:650;line-height:1.35;letter-spacing:-.01em;white-space:nowrap}
+.dshpe-pe-menu{position:relative;flex:none;display:inline-flex;align-items:center;max-width:100%;padding:4px;overflow:hidden;isolation:isolate;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.6);background:rgba(255,247,240,.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 10px 24px -18px rgba(112,54,26,.32);-webkit-backdrop-filter:blur(16px) saturate(130%);backdrop-filter:blur(16px) saturate(130%)}
+.dshpe-pe-pill{position:absolute;z-index:0;top:4px;left:0;width:0;height:calc(100% - 8px);border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.95);background:linear-gradient(145deg,rgba(255,255,255,.86) 0%,rgba(255,250,246,.5) 52%,rgba(255,255,255,.62) 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.96),inset 0 -1px 0 rgba(255,255,255,.22),0 8px 18px -10px rgba(108,52,24,.38);-webkit-backdrop-filter:blur(18px) saturate(145%);backdrop-filter:blur(18px) saturate(145%);pointer-events:none;will-change:transform,width}
+.dshpe-pe-tab{position:relative;z-index:1;height:44px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 15px;border:0;border-radius:var(--dshpe-radius);background:transparent;color:var(--dshpe-ink-muted);font:inherit;font-size:12.8px;font-weight:600;line-height:1;letter-spacing:.01em;white-space:nowrap;cursor:pointer;transition:color .26s ease;-webkit-tap-highlight-color:transparent}
+.dshpe-pe-tab:hover,.dshpe-pe-tab.is-active{color:var(--dshpe-ink)}
+.dshpe-pe-tab-dot{width:5px;height:5px;flex:none;border-radius:50%;background:var(--dshpe-accent);opacity:0;transform:scale(.3);transition:opacity .25s ease,transform .38s cubic-bezier(.34,1.56,.64,1)}
+.dshpe-pe-tab.is-active .dshpe-pe-tab-dot{opacity:1;transform:scale(1)}
+.dshpe-pe-body{flex:1 1 auto;display:flex;flex-direction:column;gap:12px;min-height:0;margin-top:14px;padding-right:3px;overflow-y:auto;outline:none;scrollbar-width:thin;scrollbar-color:rgba(140,82,48,.35) transparent}
+.dshpe-pe-insight{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.6);background:linear-gradient(112deg,rgba(255,255,255,.44),rgba(255,235,221,.34) 54%,rgba(var(--dshpe-accent-rgb),.09));box-shadow:inset 0 1px 0 rgba(255,255,255,.55)}
+.dshpe-pe-insight-icon{width:30px;height:30px;flex:none;display:grid;place-items:center;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.56);background:rgba(var(--dshpe-accent-rgb),.12);color:var(--dshpe-accent);box-shadow:inset 0 1px 0 rgba(255,255,255,.45)}
+.dshpe-pe-insight-icon .dshpe-spark{color:var(--dshpe-accent)}
+.dshpe-pe-insight-copy{flex:1;min-width:0}
+.dshpe-pe-micro{margin:0 0 2px;color:var(--dshpe-ink-muted);font-size:10.5px;font-weight:600;line-height:1.4;letter-spacing:.06em}
+.dshpe-pe-insight-text{margin:0;color:var(--dshpe-ink-soft);font-size:12.6px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.dshpe-pe-view{min-width:0}
+.dshpe-pe-view-stack{--dshpe-view-mode:wide;position:relative;display:block;min-width:0;height:auto;overflow:hidden;transition:height .32s cubic-bezier(.2,.8,.2,1)}
+.dshpe-pe-view-layer{position:absolute;top:0;left:0;right:0;min-width:0;visibility:hidden;opacity:0;pointer-events:none}
+.dshpe-pe-view-layer.is-active{visibility:visible;opacity:1;pointer-events:auto;animation:dshpe-pe-rise .32s cubic-bezier(.2,.8,.2,1) both}
+@keyframes dshpe-pe-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.dshpe-pe-compare{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:26px;align-items:stretch}
+.dshpe-pe-pane{box-sizing:border-box;min-width:0;display:flex;flex-direction:column;padding:11px 13px 12px;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.56);background:rgba(255,255,255,.22);box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
+.dshpe-pe-pane--enhanced{border-color:rgba(255,255,255,.82);background:linear-gradient(155deg,rgba(255,255,255,.55) 0%,rgba(255,243,235,.4) 52%,rgba(var(--dshpe-accent-rgb),.1) 100%);box-shadow:0 12px 26px -20px rgba(114,53,22,.36),inset 0 1px 0 rgba(255,255,255,.78)}
+.dshpe-pe-pane--single{border-color:rgba(255,255,255,.78);background:linear-gradient(155deg,rgba(255,255,255,.54),rgba(255,247,241,.38));box-shadow:0 12px 26px -22px rgba(114,53,22,.32),inset 0 1px 0 rgba(255,255,255,.72)}
+.dshpe-pe-pane--original.dshpe-pe-pane--single{background:linear-gradient(155deg,rgba(255,255,255,.46),rgba(255,247,241,.3))}
+.dshpe-pe-pane-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.dshpe-pe-pane-label{display:inline-flex;align-items:center;gap:6px;color:var(--dshpe-ink-soft);font-size:11px;font-weight:650;line-height:1.3;letter-spacing:.02em}
+.dshpe-pe-index{width:25px;height:19px;flex:none;display:inline-grid;place-items:center;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.58);background:rgba(255,255,255,.36);color:var(--dshpe-ink-muted);font-family:"Cascadia Code","Segoe UI Mono",Consolas,monospace;font-size:8.8px;font-weight:600;line-height:1;letter-spacing:.02em}
+.dshpe-pe-index.is-accent{border-color:rgba(255,255,255,.4);background:var(--dshpe-accent);color:var(--dshpe-ink);box-shadow:0 5px 10px -6px rgba(var(--dshpe-accent-rgb),.72)}
+.dshpe-pe-flag{display:inline-flex;align-items:center;gap:4px;color:var(--dshpe-accent);opacity:.95}
+.dshpe-pe-copy{margin:0;color:var(--dshpe-ink-soft);font-family:inherit;font-size:12.8px;font-weight:400;line-height:1.66;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.dshpe-pe-pane--original .dshpe-pe-copy{color:var(--dshpe-ink-muted)}
+.dshpe-pe-pane--enhanced .dshpe-pe-copy,.dshpe-pe-pane--single.dshpe-pe-pane--enhanced .dshpe-pe-copy{color:var(--dshpe-ink);font-weight:450}
+.dshpe-pe-arrow{position:absolute;z-index:2;left:50%;top:50%;width:28px;height:28px;display:grid;place-items:center;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.92);background:rgba(255,249,244,.8);color:var(--dshpe-ink);box-shadow:0 8px 16px -10px rgba(101,49,23,.36),inset 0 1px 0 rgba(255,255,255,.9);transform:translate(-50%,-50%);pointer-events:none}
+.dshpe-pe-meta{display:flex;flex-wrap:wrap;gap:6px 7px;margin:0;padding:0;list-style:none}
+.dshpe-pe-chipmeta{display:inline-flex;align-items:center;max-width:100%;padding:5px 9px;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.43);background:rgba(255,255,255,.19);color:var(--dshpe-ink-muted);font-size:10.2px;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
+.dshpe-pe-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:9px 12px;flex:none;margin-top:14px}
+.dshpe-pe-foot--end{justify-content:flex-end}
+.dshpe-pe-hint{display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--dshpe-ink-muted);font-size:10.8px;line-height:1.4}
+.dshpe-pe-hint .dshpe-pe-ic{color:var(--dshpe-accent)}
+.dshpe-pe-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-left:auto}
+.dshpe-pe-ic{display:block;flex:none}
+.dshpe-pe-btn{box-sizing:border-box;height:38px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 15px;border-radius:var(--dshpe-radius);border:1px solid transparent;color:var(--dshpe-ink);font:inherit;font-size:12.2px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:transform .25s cubic-bezier(.2,.8,.2,1),background-color .25s ease,border-color .25s ease,box-shadow .25s ease;-webkit-tap-highlight-color:transparent}
+.dshpe-pe-btn:hover:not(:disabled){transform:translateY(-1px)}
+.dshpe-pe-btn:active:not(:disabled){transform:translateY(0) scale(.97)}
+.dshpe-pe-btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+.dshpe-pe-btn--primary{padding:0 17px 0 15px;border-color:rgba(255,255,255,.36);background-color:var(--dshpe-accent);color:var(--dshpe-ink);font-weight:650;box-shadow:0 12px 24px -12px rgba(var(--dshpe-accent-rgb),.72),inset 0 1px 0 rgba(255,255,255,.36)}
+.dshpe-pe-btn--primary:hover:not(:disabled){background-color:var(--dshpe-accent);background-image:linear-gradient(rgba(255,255,255,.1),rgba(255,255,255,.1));box-shadow:0 15px 28px -12px rgba(var(--dshpe-accent-rgb),.78),inset 0 1px 0 rgba(255,255,255,.42)}
+.dshpe-pe-btn--primary .dshpe-spark,.dshpe-pe-btn--primary .dshpe-pe-ic{color:var(--dshpe-ink);transition:transform .35s cubic-bezier(.34,1.56,.64,1)}
+.dshpe-pe-btn--primary:hover:not(:disabled) .dshpe-spark{transform:rotate(-12deg) scale(1.12)}
+.dshpe-pe-btn--glass{border-color:rgba(255,255,255,.7);background:rgba(255,255,255,.32);box-shadow:inset 0 1px 0 rgba(255,255,255,.52)}
+.dshpe-pe-btn--glass:hover:not(:disabled){border-color:rgba(255,255,255,.9);background:rgba(255,255,255,.56)}
+.dshpe-pe-btn--glass .dshpe-pe-ic{color:var(--dshpe-ink-muted)}
+.dshpe-pe-btn--quiet{padding:0 10px;background:transparent;color:var(--dshpe-ink-muted)}
+.dshpe-pe-btn--quiet:hover:not(:disabled){background:rgba(255,255,255,.32);color:var(--dshpe-ink)}
+.dshpe-pe-loading{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:12px}
+.dshpe-pe-loading-copy{flex:1 1 200px;min-width:0}
+.dshpe-pe-loading-title{margin:0;color:var(--dshpe-ink);font-size:12.8px;font-weight:600;line-height:1.5}
+.dshpe-pe-loading-sub{margin:3px 0 0;color:var(--dshpe-ink-muted);font-size:11.5px;line-height:1.55}
+.dshpe-pe-error-text{margin:12px 0 0;color:#8f2f1a;font-size:12.6px;line-height:1.6;overflow-wrap:anywhere}
+.dshpe-pe-stage .dshpe-spinner{width:16px;height:16px;border:2px solid rgba(var(--dshpe-accent-rgb),.24);border-top-color:var(--dshpe-accent);border-radius:50%}
+.dshpe-pe-applied{display:flex;align-items:center;flex-wrap:wrap;gap:9px;min-height:56px;padding:14px 16px;font-size:13px}
+.dshpe-pe-applied-dot{width:7px;height:7px;flex:none;border-radius:50%;background:var(--dshpe-accent);box-shadow:0 0 0 3px rgba(var(--dshpe-accent-rgb),.14)}
+.dshpe-pe-applied-text{color:var(--dshpe-ink);font-size:12.8px;font-weight:600;line-height:1.4}
+.dshpe-pe-applied-spacer{flex:1}
+.dshpe-pe-revert{box-sizing:border-box;height:32px;display:inline-flex;align-items:center;gap:5px;padding:0 11px;border-radius:var(--dshpe-radius);border:1px solid rgba(var(--dshpe-accent-rgb),.32);background:rgba(255,255,255,.36);color:var(--dshpe-ink);font:inherit;font-size:11.5px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background-color .22s ease,border-color .22s ease,transform .22s cubic-bezier(.2,.8,.2,1)}
+.dshpe-pe-revert:hover{background:rgba(255,255,255,.62);border-color:rgba(var(--dshpe-accent-rgb),.5);transform:translateY(-1px)}
+.dshpe-pe-revert .dshpe-pe-ic{color:var(--dshpe-ink)}
+.dshpe-pe-turn{box-sizing:border-box;width:100%;max-width:840px;margin:4px 0 2px}
+.dshpe-pe-turn > .dshpe-pe-stage{max-width:100%}
+.dshpe-pe-tail{display:flex;align-items:center;flex-wrap:wrap;gap:10px 11px;padding:12px 13px 12px 14px;font-size:13px}
+.dshpe-pe-tail-mark{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:var(--dshpe-radius);background:var(--dshpe-accent);color:var(--dshpe-ink);box-shadow:0 7px 14px -8px rgba(var(--dshpe-accent-rgb),.72),inset 0 1px 0 rgba(255,255,255,.35)}
+.dshpe-pe-tail-mark .dshpe-spark{color:var(--dshpe-ink)}
+.dshpe-pe-tail-mark--done{border:1px solid rgba(255,255,255,.55);background:rgba(var(--dshpe-accent-rgb),.18);color:var(--dshpe-ink);box-shadow:none}
+.dshpe-pe-tail-copy{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dshpe-pe-tail-title{color:var(--dshpe-ink);font-size:12.6px;font-weight:650;line-height:1.4}
+.dshpe-pe-tail-sub{color:var(--dshpe-ink-muted);font-size:10.8px;line-height:1.45}
+.dshpe-pe-tail-cta{box-sizing:border-box;flex:none;height:34px;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:0 11px 0 13px;border-radius:var(--dshpe-radius);border:1px solid rgba(var(--dshpe-accent-rgb),.48);background:rgba(255,255,255,.46);color:var(--dshpe-ink);font:inherit;font-size:11px;font-weight:650;line-height:1;white-space:nowrap;cursor:pointer;box-shadow:0 7px 15px -11px rgba(101,45,18,.36),inset 0 1px 0 rgba(255,255,255,.7);transition:background-color .25s ease,transform .25s cubic-bezier(.2,.8,.2,1),border-color .25s ease,box-shadow .25s ease;-webkit-tap-highlight-color:transparent}
+.dshpe-pe-tail-cta:hover{border-color:rgba(var(--dshpe-accent-rgb),.7);background:rgba(255,255,255,.72);box-shadow:0 10px 18px -11px rgba(101,45,18,.42),inset 0 1px 0 rgba(255,255,255,.8);transform:translateY(-1px)}
+.dshpe-pe-tail-cta:active{transform:scale(.97)}
+.dshpe-pe-tail-cta .dshpe-pe-ic{color:var(--dshpe-ink)}
+.dshpe-pe-panel{display:flex;flex-direction:column;gap:11px;padding:22px 26px;font-size:13px;line-height:1.55;min-width:0;overflow-wrap:anywhere;background:linear-gradient(140deg,rgba(255,255,255,.84) 0%,rgba(255,248,242,.70) 48%,rgba(255,247,240,.77) 100%)}
+.dshpe-pe-panel .dshpe-cal-title{display:inline-flex;align-items:center;gap:7px;color:var(--dshpe-ink);font-size:15px;font-weight:650;line-height:1.35}
+.dshpe-pe-panel .dshpe-cal-title .dshpe-spark{color:var(--dshpe-accent)}
+.dshpe-pe-panel .dshpe-cal-lead{margin:0;color:var(--dshpe-ink-soft);font-size:12.8px;line-height:1.6}
+.dshpe-pe-panel .dshpe-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;color:var(--dshpe-ink-muted);font-size:12.2px;line-height:1.58}
+.dshpe-pe-panel .dshpe-list li::marker{color:var(--dshpe-accent)}
+.dshpe-pe-panel .dshpe-li-error,.dshpe-pe-panel .dshpe-error-text{color:#8f2f1a}
+.dshpe-pe-panel .dshpe-li-loading{color:var(--dshpe-ink-muted)}
+.dshpe-pe-panel .dshpe-warn{padding:9px 12px;border:1px solid rgba(255,255,255,.42);border-radius:var(--dshpe-radius);background:rgba(255,255,255,.2);color:var(--dshpe-ink-muted);font-size:11.5px;line-height:1.6}
+.dshpe-pe-panel .dshpe-note{margin:0;color:var(--dshpe-ink-muted);font-size:11.5px;line-height:1.55}
+.dshpe-pe-panel .dshpe-section{display:flex;flex-direction:column;min-width:0;gap:4px}
+.dshpe-pe-panel .dshpe-label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 3px;color:var(--dshpe-ink-muted);font-size:10.2px;font-weight:600;line-height:1.35;letter-spacing:.06em}
+.dshpe-pe-panel .dshpe-meta{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0;margin-top:4px}
+.dshpe-pe-panel .dshpe-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 10px}
+.dshpe-pe-panel .dshpe-chipmeta{display:inline-flex;align-items:center;max-width:100%;padding:4px 8px;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.46);background:rgba(255,255,255,.22);color:var(--dshpe-ink-muted);font-size:10px;line-height:1.4;white-space:normal;overflow-wrap:anywhere}
+.dshpe-pe-panel .dshpe-loading{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.dshpe-pe-panel .dshpe-loading-text{flex:1 1 200px;min-width:0;color:var(--dshpe-ink);font-size:12.5px;line-height:1.5}
+.dshpe-pe-panel .dshpe-loading-sub{display:block;margin-top:2px;color:var(--dshpe-ink-muted);font-size:11.5px;line-height:1.55}
+.dshpe-pe-panel .dshpe-text,.dshpe-pe-panel .dshpe-explain,.dshpe-pe-panel .dshpe-archive-text{margin:0;padding:9px 11px;border:1px solid rgba(255,255,255,.5);border-radius:var(--dshpe-radius);background:rgba(255,255,255,.2);color:var(--dshpe-ink-soft);font-family:inherit;font-size:12.2px;line-height:1.62;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.dshpe-pe-panel .dshpe-explain{max-height:150px;overflow:auto}
+.dshpe-pe-panel .dshpe-diff{margin:0;padding:6px 0;max-height:min(36vh,300px);overflow:auto;border:1px solid rgba(255,255,255,.5);border-radius:var(--dshpe-radius);background:rgba(255,255,255,.18);font-family:inherit;font-size:12px;line-height:1.6;user-select:text}
+.dshpe-pe-panel .dshpe-diff-line{display:flex;gap:6px;padding:0 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dshpe-pe-panel .dshpe-diff-sign{flex:none;width:12px;font-weight:600;color:var(--dshpe-ink-faint);user-select:none}
+.dshpe-pe-panel .dshpe-diff-text{min-width:0;flex:1 1 auto}
+.dshpe-pe-panel .dshpe-diff-line.is-add{background:rgba(var(--dshpe-accent-rgb),.12);box-shadow:inset 2px 0 0 var(--dshpe-accent);color:var(--dshpe-ink)}
+.dshpe-pe-panel .dshpe-diff-line.is-del{box-shadow:inset 2px 0 0 var(--dshpe-ink-faint);color:var(--dshpe-ink-muted)}
+.dshpe-pe-panel .dshpe-diff-line.is-same{color:var(--dshpe-ink-muted)}
+.dshpe-pe-panel .dshpe-diff-line.is-gap{padding:2px 10px;color:var(--dshpe-ink-faint);font-size:10.5px}
+.dshpe-pe-panel .dshpe-details{margin:0}
+.dshpe-pe-panel .dshpe-details summary{display:inline-flex;align-items:center;min-height:28px;padding:0 4px;box-sizing:border-box;cursor:pointer;font-size:11.5px;color:var(--dshpe-ink-muted);border-radius:var(--dshpe-radius)}
+.dshpe-pe-panel .dshpe-details summary:hover{color:var(--dshpe-ink)}
+.dshpe-pe-panel .dshpe-details .dshpe-text,.dshpe-pe-panel .dshpe-details .dshpe-explain{margin-top:6px;max-height:220px;overflow:auto}
+.dshpe-pe-panel .dshpe-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:3px}
+.dshpe-pe-panel .dshpe-primary,.dshpe-pe-panel .dshpe-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:0 15px;border-radius:var(--dshpe-radius);border:1px solid rgba(255,255,255,.7);background:rgba(255,255,255,.32);color:var(--dshpe-ink);font:inherit;font-size:12.2px;font-weight:600;line-height:1;cursor:pointer;white-space:nowrap;transition:background-color .25s ease,border-color .25s ease,transform .25s cubic-bezier(.2,.8,.2,1),box-shadow .25s ease}
+.dshpe-pe-panel .dshpe-primary{padding:0 17px;border-color:rgba(255,255,255,.36);background-color:var(--dshpe-accent);color:var(--dshpe-ink);font-weight:650;box-shadow:0 12px 24px -12px rgba(var(--dshpe-accent-rgb),.72),inset 0 1px 0 rgba(255,255,255,.36)}
+.dshpe-pe-panel .dshpe-primary:hover:not(:disabled){background-color:var(--dshpe-accent);background-image:linear-gradient(rgba(255,255,255,.1),rgba(255,255,255,.1));transform:translateY(-1px)}
+.dshpe-pe-panel .dshpe-btn:hover:not(:disabled){background:rgba(255,255,255,.56);border-color:rgba(255,255,255,.9);transform:translateY(-1px)}
+.dshpe-pe-panel .dshpe-primary:active:not(:disabled),.dshpe-pe-panel .dshpe-btn:active:not(:disabled){transform:translateY(0) scale(.97)}
+.dshpe-pe-panel .dshpe-primary:disabled,.dshpe-pe-panel .dshpe-btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+.dshpe-pe-panel .dshpe-linkbtn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:30px;padding:0 9px;border:0;border-radius:var(--dshpe-radius);background:transparent;color:rgba(54,33,22,.78);font:inherit;font-size:11.5px;line-height:1.2;cursor:pointer;white-space:nowrap}
+.dshpe-pe-panel .dshpe-linkbtn:hover:not(:disabled){background:rgba(255,255,255,.36);color:var(--dshpe-ink)}
+.dshpe-pe-panel .dshpe-linkbtn:disabled{opacity:.45;cursor:not-allowed}
+.dshpe-pe-stage button:focus-visible,.dshpe-pe-stage summary:focus-visible,.dshpe-pe-stage [tabindex]:focus-visible{outline:2px solid rgba(var(--dshpe-accent-rgb),.95);outline-offset:3px}
+.dshpe-pe-stage .dshpe-pe-tab:focus-visible{outline:none;box-shadow:inset 0 0 0 2px rgba(var(--dshpe-accent-rgb),.85)}
+.dshpe-pe-body:focus-visible{outline:2px solid rgba(var(--dshpe-accent-rgb),.82);outline-offset:-2px;border-radius:18px}
+.dshpe-pe-stage .dshpe-diff:focus-visible,.dshpe-pe-stage .dshpe-explain:focus-visible,.dshpe-pe-stage .dshpe-text:focus-visible,.dshpe-pe-stage .dshpe-archive-text:focus-visible{outline:2px solid rgba(var(--dshpe-accent-rgb),.85);outline-offset:1px}
+@container dshpe-stage (max-width: 660px){
+.dshpe-pe-surface{padding:18px 16px var(--dshpe-surface-pb)}
+.dshpe-pe-surface--compact{padding:15px 17px 16px}
+.dshpe-pe-surface{max-height:none}
+.dshpe-pe-body{flex:0 0 auto;overflow:visible;padding-right:0}
+.dshpe-pe-view-stack{--dshpe-view-mode:narrow}
+.dshpe-pe-view-layer.is-active{animation:none}
+.dshpe-pe-panel{padding:18px 16px}
+.dshpe-pe-head{align-items:stretch;gap:12px}
+.dshpe-pe-heading{flex-basis:100%}
+.dshpe-pe-title{font-size:17px}
+.dshpe-pe-subtitle{max-width:none;margin-top:6px;font-size:12px}
+.dshpe-pe-menu{display:flex;width:100%}
+.dshpe-pe-tab{flex:1 1 0;min-width:0;height:43px;padding:0 8px;gap:5px;font-size:12.2px}
+.dshpe-pe-compare{display:flex;flex-direction:column;gap:7px}
+.dshpe-pe-arrow{position:static;align-self:center;transform:rotate(90deg);margin:-1px 0}
+.dshpe-pe-pane{width:100%}
+.dshpe-pe-copy{font-size:12.5px}
+.dshpe-pe-foot{align-items:stretch;flex-direction:column;gap:10px}
+.dshpe-pe-foot--end{align-items:stretch}
+.dshpe-pe-hint{white-space:normal}
+.dshpe-pe-actions{width:100%;margin-left:0}
+.dshpe-pe-actions .dshpe-pe-btn{flex:1 1 0;height:40px;padding:0 10px}
+.dshpe-pe-actions .dshpe-pe-btn--quiet{flex:0 0 auto}
+.dshpe-pe-compact-title{white-space:normal}
+.dshpe-pe-applied{padding:12px 13px;gap:8px}
+.dshpe-pe-applied-spacer{display:none}
+.dshpe-pe-applied-text{flex:1 1 auto}
+.dshpe-pe-tail{padding:11px 12px;gap:9px}
+.dshpe-pe-tail-copy{flex-basis:calc(100% - 46px)}
+.dshpe-pe-tail-cta{width:100%;margin-top:1px}
+.dshpe-pe-body{margin-top:12px;gap:10px}
+.dshpe-pe-base-note{left:24px;right:24px}
+}
+@container dshpe-stage (max-width: 420px){
+.dshpe-pe-surface{padding:16px 13px var(--dshpe-surface-pb)}
+.dshpe-pe-surface--compact{padding:14px 14px 14px}
+.dshpe-pe-panel{padding:16px 14px}
+.dshpe-pe-title{font-size:16px}
+.dshpe-pe-tab{padding:0 5px;gap:4px;font-size:11.6px}
+.dshpe-pe-tab-dot{width:4px;height:4px}
+.dshpe-pe-state{min-height:22px;padding:0 8px;font-size:9.8px}
+.dshpe-pe-applied{padding:11px 12px}
+.dshpe-pe-revert{padding:0 9px;font-size:11px}
+.dshpe-pe-tail{padding:11px}
+.dshpe-pe-panel .dshpe-primary,.dshpe-pe-panel .dshpe-btn{padding-left:12px;padding-right:12px;font-size:11.5px}
+.dshpe-pe-base-note{left:22px;right:22px;bottom:12px;gap:6px;font-size:11px}
+}
+@supports not ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
+.dshpe-pe-glass{background:rgba(255,248,242,.92)}
+.dshpe-pe-pill{background:rgba(255,255,255,.88)}
+}
+@media (prefers-reduced-motion:reduce){
+.dshpe-pe-stage::before,.dshpe-pe-stage::after,.dshpe-pe-view-layer{animation:none!important}
+.dshpe-pe-view-stack{transition:none!important}
+.dshpe-pe-tab,.dshpe-pe-tab-dot,.dshpe-pe-btn,.dshpe-pe-btn--primary .dshpe-spark,.dshpe-pe-revert,.dshpe-pe-tail-cta,.dshpe-pe-panel .dshpe-primary,.dshpe-pe-panel .dshpe-btn,.dshpe-pe-glass,.dshpe-pe-base{transition:none!important}
+.dshpe-pe-btn:hover:not(:disabled),.dshpe-pe-btn:active:not(:disabled),.dshpe-pe-tail-cta:hover,.dshpe-pe-tail-cta:active,.dshpe-pe-revert:hover,.dshpe-pe-btn--primary:hover .dshpe-spark,.dshpe-pe-panel .dshpe-primary:hover:not(:disabled),.dshpe-pe-panel .dshpe-btn:hover:not(:disabled){transform:none!important}
+[data-dshpe-fx] > .dshpe-pe-glow,[data-dshpe-fx] > .dshpe-pe-rim{display:none!important}
+}
 `
 
     // ───────────────────────────── plugin entry ─────────────────────────────
