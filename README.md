@@ -66,10 +66,10 @@ DSH 插件：在输入框里手动点击「增强」，由你选择的辅助模�
 
 ## 安装
 
-发布产物见 [GitHub Releases](https://github.com/sxie19300-create/dsh-prompt-enhance/releases)（当前 `v0.1.0`），每个 Release 附：
+发布产物见 [GitHub Releases](https://github.com/sxie19300-create/dsh-prompt-enhance/releases)（当前 `v0.2.0`），每个 Release 附：
 
-- `dsh-prompt-enhance-0.1.0.zip`：插件目录压缩包。解压得到 `dsh-prompt-enhance/` 目录，在 DSH Desktop 的「插件」页用「添加插件」选择该目录（或通过 `plugin_manager` 的 `install_bundle` 以该目录为 `target`）。
-- `dsh-prompt-enhance-0.1.0.tgz`：npm tarball，包含同一组运行时文件，适合以本地 npm 包方式安装。
+- `dsh-prompt-enhance-0.2.0.zip`：插件目录压缩包。解压得到 `dsh-prompt-enhance/` 目录，在 DSH Desktop 的「插件」页用「添加插件」选择该目录（或通过 `plugin_manager` 的 `install_bundle` 以该目录为 `target`）。
+- `dsh-prompt-enhance-0.2.0.tgz`：npm tarball，包含同一组运行时文件，适合以本地 npm 包方式安装。
 
 从源码安装：克隆本仓库后，在「插件」页添加仓库目录，或把该目录的绝对路径交给 `plugin_manager` 的 `install_bundle`。安装并启用后：
 
