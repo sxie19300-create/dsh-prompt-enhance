@@ -10,6 +10,7 @@ import {
   parseCalibrationOutput, parseEnhanceOutput,
 } from './prompts.js'
 import { invokeAuxiliary, previewAuxiliary } from './llm.js'
+import { createPredictionEngine } from './prediction.js'
 
 export const ROUTE_PREFIX = '/dsh-prompt-enhance-api'
 const MAX_BODY_BYTES = 512 * 1024
@@ -130,6 +131,25 @@ function checkTurn(value) {
   return value
 }
 
+function checkOptionalEndSeq(value) {
+  if (value === undefined || value === null) return null
+  if (!Number.isInteger(value) || value < 1 || value > 100_000_000) throw badRequest('缺少有效的结束序号')
+  return value
+}
+
+function checkOptionalStep(value) {
+  if (value === undefined || value === null) return null
+  if (!Number.isInteger(value) || value < 1 || value > 1_000_000) throw badRequest('缺少有效的步骤号')
+  return value
+}
+
+function checkAssistantText(value) {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw badRequest('缺少有效的助手回答文本')
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
 function checkDraft(value) {
   if (typeof value !== 'string') throw badRequest('缺少草稿内容')
   if (value.trim() === '') throw badRequest('草稿为空，无法增强')
@@ -164,7 +184,7 @@ async function readEvents(ctx, sessionId, signal) {
  * @param {{ resolve: Function }} deps.slot
  * @param {{ warn?: Function, error?: Function }} deps.logger
  */
-export function createHandler({ ctx, store, slot, logger = {} }) {
+export function createHandler({ ctx, store, slot, predictSlot = slot, logger = {} }) {
   const log = (level, message, error) => {
     try { logger[level]?.call(logger, `[prompt-enhance] ${message}${error ? ': ' + (codeOf(error) ?? error.message ?? '') : ''}`) } catch { /* ignore */ }
   }
@@ -191,6 +211,10 @@ export function createHandler({ ctx, store, slot, logger = {} }) {
       return null
     }
   }
+
+  const predictionEngine = createPredictionEngine({
+    ctx, store, slot: predictSlot, primaryRoute, readEvents, logger,
+  })
 
   async function enhanceRoute(body, signal) {
     const sessionId = checkSessionId(body.sessionId)
@@ -359,6 +383,10 @@ export function createHandler({ ctx, store, slot, logger = {} }) {
         })
         return
       }
+      if (method === 'GET' && path === '/settings') {
+        sendJson(res, 200, { ok: true, settings: store.getSettings() })
+        return
+      }
       if (method === 'GET' && path === '/aux-preview') {
         const sessionId = checkSessionId(url.searchParams.get('sessionId'))
         const events = await readEvents(ctx, sessionId, lifetime.signal)
@@ -410,6 +438,24 @@ export function createHandler({ ctx, store, slot, logger = {} }) {
           archiveApplied: body.archiveApplied === true,
         })
         sendJson(res, 200, { ok: true, ...record })
+        return
+      }
+      if (path === '/settings') {
+        if (typeof body.autoPredict !== 'boolean') throw badRequest('缺少有效的预测开关值', 'BAD_SETTINGS')
+        const settings = store.updateSettings({ autoPredict: body.autoPredict })
+        if (!settings.autoPredict) predictionEngine.cancelAll()
+        sendJson(res, 200, { ok: true, settings })
+        return
+      }
+      if (path === '/predict') {
+        const sessionId = checkSessionId(body.sessionId)
+        const turn = checkTurn(body.turn)
+        const endSeq = checkOptionalEndSeq(body.endSeq)
+        const step = checkOptionalStep(body.step)
+        const assistantText = checkAssistantText(body.assistantText)
+        if (assistantText && (step === null || endSeq !== null)) throw badRequest('缺少有效的进行中预测参数')
+        const result = await predictionEngine.predict({ sessionId, turn, endSeq, step, assistantText, signal: lifetime.signal })
+        sendJson(res, 200, result)
         return
       }
       if (path === '/enhance') {

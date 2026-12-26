@@ -14,6 +14,11 @@ window.__ModuleLoader__.load({
 
     // ───────────────────────────── locale dictionaries (zh + en are required baseline) ─────────────────────────────
     const zh = {
+      'prediction.keys': 'Tab 采纳 · Esc 取消',
+      'prediction.accept': '采纳',
+      'prediction.acceptTitle': '采纳预测的下一轮提示词（Tab 采纳，Esc 取消）',
+      'prediction.dismissAria': '忽略预测',
+      'prediction.barLabel': '下一轮提示词预测',
       'trigger.label': '增强',
       'trigger.loading': '增强中…',
       'trigger.aria': '提示词增强',
@@ -126,7 +131,14 @@ window.__ModuleLoader__.load({
       'diff.addedPrefix': '新增',
       'diff.removedPrefix': '删除',
       'diff.gap': '⋯ 省略 {count} 行未改动内容',
-      'settings.summary': '模型理解档案 · 版本与回滚',
+      'settings.summary': '下一轮提示词预测 · 模型理解档案与回滚',
+      'settings.predictTitle': '下一轮提示词预测',
+      'settings.predictToggle': '自动预测下一轮提示词',
+      'settings.predictDesc': '助手回复完成后，自动生成一条可能的后续消息。按 Tab 接受，按 Esc 忽略。',
+      'settings.predictPrivacy': '开启后，每轮回复结束会将部分会话内容发送给所选辅助模型，可能产生额外费用。预测结果仅保存在内存中，不写入会话日志或理解档案。',
+      'settings.predictModelHint': '可在下方 DSH 原生的「提示词预测」任务行单独选择响应更快、成本更低的辅助模型与较低推理等级。',
+      'settings.predictSaving': '正在保存设置…',
+      'settings.predictError': '保存预测设置失败',
       'settings.loading': '正在读取模型理解档案…',
       'settings.title': '模型理解档案',
       'settings.target': '对象：{target}',
@@ -160,6 +172,11 @@ window.__ModuleLoader__.load({
       'settings.collapse': '收起正文',
     }
     const en = {
+      'prediction.keys': 'Tab to accept · Esc to dismiss',
+      'prediction.accept': 'Accept',
+      'prediction.acceptTitle': 'Accept the predicted next prompt (Tab to accept, Esc to dismiss)',
+      'prediction.dismissAria': 'Dismiss prediction',
+      'prediction.barLabel': 'Next-turn prompt prediction',
       'trigger.label': 'Enhance',
       'trigger.loading': 'Enhancing…',
       'trigger.aria': 'Enhance prompt',
@@ -272,7 +289,14 @@ window.__ModuleLoader__.load({
       'diff.addedPrefix': 'Added',
       'diff.removedPrefix': 'Removed',
       'diff.gap': '⋯ {count} unchanged lines omitted',
-      'settings.summary': 'Model understanding profile · versions and rollback',
+      'settings.summary': 'Next-turn prompt prediction · model profile & rollback',
+      'settings.predictTitle': 'Next-turn prompt prediction',
+      'settings.predictToggle': 'Auto-predict next prompt',
+      'settings.predictDesc': 'After the assistant finishes replying, automatically suggest a likely follow-up message. Press Tab to accept or Esc to dismiss.',
+      'settings.predictPrivacy': 'When enabled, part of the conversation is sent to your chosen auxiliary model after each completed turn and may incur charges. Predictions stay in memory only and are never written to the session log or profile.',
+      'settings.predictModelHint': 'Choose a fast, low-cost model and lower reasoning effort on the native DSH “Prompt prediction” task row below.',
+      'settings.predictSaving': 'Saving setting…',
+      'settings.predictError': 'Failed to save prediction setting',
       'settings.loading': 'Loading the model understanding profile…',
       'settings.title': 'Model understanding profile',
       'settings.target': 'Subject: {target}',
@@ -1141,6 +1165,554 @@ window.__ModuleLoader__.load({
       return { hub, snapshot: hub.getSnapshot() }
     }
 
+    // ───────────────────────────── plugin settings store (shared across sessions) ─────────────────────────────
+    const PREDICT_DEBOUNCE_MS = 300
+    const PREDICT_WATCHDOG_MS = 12_000
+    const MAX_ATTEMPTED_KEYS = 200
+    const PLACEHOLDER = 'conversation.input.placeholder'
+    const predictionStores = new Map()
+
+    function createSettingsStore() {
+      const listeners = new Set()
+      let state = { loaded: false, loading: false, saving: false, autoPredict: false, error: null }
+      let inflight = null
+      const emit = () => { for (const fn of [...listeners]) { try { fn() } catch { /* ignore */ } } }
+      const set = patch => { state = { ...state, ...patch }; emit() }
+      const stopPredictionsIfDisabled = enabled => {
+        if (enabled) return
+        for (const ps of predictionStores.values()) {
+          try { ps.dismiss() } catch { /* ignore */ }
+          try { ps.cancelPrefetch() } catch { /* ignore */ }
+        }
+      }
+      const store = {
+        getState: () => state,
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+        ensureLoaded() {
+          if (state.loaded || inflight) return inflight || Promise.resolve(state)
+          return store.reload()
+        },
+        reload() {
+          if (inflight) return inflight
+          set({ loading: true, error: null })
+          inflight = apiRequest('/settings').then(data => {
+            const autoPredict = Boolean(data && data.settings && data.settings.autoPredict === true)
+            set({ loaded: true, loading: false, autoPredict, error: null })
+            stopPredictionsIfDisabled(autoPredict)
+            return state
+          }).catch(error => {
+            set({ loaded: true, loading: false, error: error || { code: 'ERROR' } })
+            return state
+          }).finally(() => { inflight = null })
+          return inflight
+        },
+        async setAutoPredict(next) {
+          const desired = Boolean(next)
+          set({ saving: true, error: null })
+          try {
+            const data = await apiRequest('/settings', { method: 'POST', body: { autoPredict: desired } })
+            const autoPredict = Boolean(data && data.settings && data.settings.autoPredict === true)
+            set({ loaded: true, saving: false, autoPredict, error: null })
+            stopPredictionsIfDisabled(autoPredict)
+            return true
+          } catch (error) {
+            set({ saving: false, error: error || { code: 'ERROR' } })
+            return false
+          }
+        },
+        reset() {
+          inflight = null
+          listeners.clear()
+          state = { loaded: false, loading: false, saving: false, autoPredict: false, error: null }
+        },
+      }
+      return store
+    }
+    const settingsStore = createSettingsStore()
+    function useSettingsStore() {
+      const [, force] = React.useReducer(n => n + 1, 0)
+      React.useEffect(() => settingsStore.subscribe(force), [])
+      return settingsStore.getState()
+    }
+
+    // ───────────────────────────── next-turn prediction store (per session, memory-only) ─────────────────────────────
+    function blocksText(blocks) {
+      if (typeof blocks === 'string') return blocks
+      if (!Array.isArray(blocks)) return ''
+      let out = ''
+      for (const b of blocks) {
+        if (b && (b.type === 'text' || b.kind === 'text') && typeof b.text === 'string') out += b.text
+      }
+      return out
+    }
+
+    function extractLatestTurn(chat, sessionId) {
+      if (!chat || typeof chat !== 'object') return null
+      const order = Array.isArray(chat.order) ? chat.order : []
+      const getNode = key => (typeof chat.nodes?.get === 'function' ? chat.nodes.get(key) : chat.nodes?.[key])
+      let latestNo = -1
+      let latestLoc = null
+      const turnOrder = chat.timeline && Array.isArray(chat.timeline.turnOrder) ? chat.timeline.turnOrder : null
+      if (turnOrder && turnOrder.length > 0) {
+        const tail = turnOrder[turnOrder.length - 1]
+        if (typeof tail === 'number' && tail >= 1) {
+          latestNo = tail
+          latestLoc = typeof chat.timeline.turns?.get === 'function'
+            ? chat.timeline.turns.get(tail)
+            : chat.timeline.turns?.[tail]
+        } else if (tail && typeof tail === 'object' && typeof tail.turn === 'number') {
+          latestNo = tail.turn
+          latestLoc = tail
+        }
+      }
+      for (let i = order.length - 1; i >= 0 && (latestNo < 1 || !latestLoc); i -= 1) {
+        const node = getNode(order[i])
+        const loc = node && node.location && node.location.turn
+        if (loc && typeof loc.turn === 'number' && loc.turn >= 1) {
+          if (latestNo < 1 || loc.turn > latestNo) { latestNo = loc.turn; latestLoc = loc }
+          else if (loc.turn === latestNo && !latestLoc) { latestLoc = loc }
+        }
+      }
+      if (latestNo < 1) return null
+      const status = (latestLoc && latestLoc.status) || 'unknown'
+      const turnNodes = []
+      for (const key of order) {
+        const node = getNode(key)
+        if (node && node.location && node.location.turn && node.location.turn.turn === latestNo) turnNodes.push(node)
+      }
+      const stepOfNode = (node, data) => {
+        if (data && Number.isInteger(data.step)) return data.step
+        if (node && node.location && Number.isInteger(node.location.step)) return node.location.step
+        return null
+      }
+      const blocksOfAssistant = (data, fn) => {
+        if (fn && Array.isArray(fn.blocks) && fn.blocks.length) return fn.blocks
+        if (fn && Array.isArray(fn.content) && fn.content.length) return fn.content
+        if (data && Array.isArray(data.blocks)) return data.blocks
+        return []
+      }
+      let runningNode = null
+      for (let i = turnNodes.length - 1; i >= 0; i -= 1) {
+        const node = turnNodes[i]
+        if (node.kind === 'assistant-step' && node.data && node.data.status === 'running') { runningNode = node; break }
+      }
+      let activeStep = null
+      let streamingStep = null
+      let streamingText = ''
+      if (runningNode) {
+        activeStep = stepOfNode(runningNode, runningNode.data)
+        const blocks = Array.isArray(runningNode.data.blocks) ? runningNode.data.blocks : []
+        const hasToolCall = blocks.some(b => b && (b.kind === 'tool-call' || b.type === 'tool-call'))
+        const text = blocksText(blocks).trim()
+        if (!hasToolCall && text) { streamingStep = activeStep; streamingText = text }
+      }
+      if (status !== 'closed') {
+        return { turn: latestNo, status, endReason: null, endSeq: null, completed: false, key: null,
+          activeStep, streamingStep, streamingText, closingStep: null }
+      }
+      const endEvent = latestLoc && latestLoc.end
+      const endReason = endEvent && endEvent.data && endEvent.data.reason ? endEvent.data.reason.kind : null
+      let endSeq = endEvent && Number.isInteger(endEvent.seq) ? endEvent.seq : null
+      let hasUserPrompt = false
+      let closing = null
+      for (const node of turnNodes) {
+        if (node.kind === 'user') {
+          const src = node.data && node.data.source
+          if ((!src || src.kind === 'user') && blocksText(node.data && node.data.content).trim()) hasUserPrompt = true
+        } else if (node.kind === 'assistant-step') {
+          const d = node.data || {}
+          const fn = d && d.finalNode
+          const settled = Boolean(d && (d.status === 'settled' || fn)) && !(fn && fn.interrupted)
+          const txt = blocksText(blocksOfAssistant(d, fn)).trim()
+          if (settled && txt) {
+            closing = { blocks: blocksOfAssistant(d, fn), finalNode: fn || { seq: null, step: stepOfNode(node, d) }, step: stepOfNode(node, d) }
+          }
+        } else if (node.kind === 'turn-tail') {
+          const candidate = node.data && node.data.closing
+          const fn = candidate && candidate.finalNode
+          const txt = blocksText(blocksOfAssistant(candidate, fn)).trim()
+          if (candidate && fn && !fn.interrupted && txt) {
+            closing = { blocks: blocksOfAssistant(candidate, fn), finalNode: fn, step: Number.isInteger(fn.step) ? fn.step : stepOfNode(node, candidate) }
+          }
+        }
+      }
+      const closingSeq = closing && closing.finalNode && Number.isInteger(closing.finalNode.seq) ? closing.finalNode.seq : null
+      if (endSeq === null) endSeq = closingSeq
+      const closingStep = closing ? (Number.isInteger(closing.step) ? closing.step : (Number.isInteger(closing.finalNode?.step) ? closing.finalNode.step : null)) : null
+      const hasAssistantReply = Boolean(closing)
+      const key = Number.isInteger(endSeq) ? `${sessionId}:${latestNo}:${endSeq}` : null
+      const completed = Boolean(status === 'closed' && endReason === 'completed' && hasUserPrompt && hasAssistantReply && key)
+      return { turn: latestNo, status, endReason, endSeq, completed, key, activeStep: null,
+        streamingStep: null, streamingText: '', closingStep, closingSeq }
+    }
+
+    function getPredictionStore(sessionId) {
+      let store = predictionStores.get(sessionId)
+      if (!store) { store = createPredictionStore(sessionId); predictionStores.set(sessionId, store) }
+      return store
+    }
+
+    function createPredictionStore(sessionId) {
+      const listeners = new Set()
+      const attemptedKeys = new Set()
+      const prefetches = new Map()
+      const prefetchAttempted = new Set()
+      let armed = false
+      let armedBaselineKey = null
+      let requestSeq = 0
+      let debounceTimer = null
+      let watchdogTimer = null
+      let controller = null
+      let state = { status: 'idle', turnKey: null, turn: null, endSeq: null, text: null, draftRev: null, span: null }
+      const emit = () => { for (const fn of [...listeners]) { try { fn() } catch { /* ignore */ } } }
+      const setState = next => { state = next; emit() }
+      const clearTimers = () => {
+        if (debounceTimer !== null) { clearTimeout(debounceTimer); debounceTimer = null }
+        if (watchdogTimer !== null) { clearTimeout(watchdogTimer); watchdogTimer = null }
+      }
+      const abortActive = () => {
+        clearTimers()
+        if (controller) { const ac = controller; controller = null; try { ac.abort() } catch { /* ignore */ } }
+      }
+      const markAttempted = key => {
+        if (!key) return
+        attemptedKeys.add(key)
+        if (attemptedKeys.size > MAX_ATTEMPTED_KEYS) {
+          const oldest = attemptedKeys.values().next().value
+          if (oldest !== undefined) attemptedKeys.delete(oldest)
+        }
+      }
+      const store = {
+        sessionId,
+        getState: () => state,
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+        isArmed: () => armed,
+        getBaselineKey: () => armedBaselineKey,
+        hasAttempted: key => Boolean(key && attemptedKeys.has(key)),
+        noteActive(currentCompletedKey) {
+          if (!armed) { armed = true; armedBaselineKey = currentCompletedKey || null }
+          if (state.status === 'scheduled' || state.status === 'predicting' || state.status === 'suggested') {
+            store.dismiss()
+          }
+        },
+        consumeWithoutPredict(turnKey) {
+          armed = false
+          armedBaselineKey = null
+          markAttempted(turnKey)
+        },
+        getPrefetch(turn, step) {
+          if (!Number.isInteger(turn) || !Number.isInteger(step)) return null
+          return prefetches.get(`${turn}:s${step}`) || null
+        },
+        prefetch({ turn, step, assistantText }) {
+          if (!Number.isInteger(turn) || !Number.isInteger(step) || typeof assistantText !== 'string') return
+          const text = assistantText.trim()
+          if (!text) return
+          const key = `${turn}:s${step}`
+          if (prefetchAttempted.has(key) || prefetches.has(key)) return
+          prefetchAttempted.add(key)
+          if (prefetchAttempted.size > MAX_ATTEMPTED_KEYS) {
+            const oldest = prefetchAttempted.values().next().value
+            if (oldest !== undefined) prefetchAttempted.delete(oldest)
+          }
+          for (const [otherKey, other] of prefetches) {
+            if (otherKey !== key && otherKey.startsWith(`${turn}:s`) && other.status === 'pending' && other.controller) {
+              try { other.controller.abort() } catch { /* ignore */ }
+            }
+          }
+          const ac = new AbortController()
+          const entry = { status: 'pending', text: null, controller: ac, promise: null }
+          prefetches.set(key, entry)
+          if (prefetches.size > 64) {
+            const oldestKey = prefetches.keys().next().value
+            if (oldestKey && oldestKey !== key) {
+              const old = prefetches.get(oldestKey)
+              if (old && old.status === 'pending' && old.controller) { try { old.controller.abort() } catch { /* ignore */ } }
+              prefetches.delete(oldestKey)
+            }
+          }
+          const watchdog = setTimeout(() => { try { ac.abort() } catch { /* ignore */ } }, PREDICT_WATCHDOG_MS)
+          entry.promise = apiRequest('/predict', {
+            method: 'POST', body: { sessionId, turn, endSeq: null, step, assistantText: text }, signal: ac.signal,
+          }).then(data => {
+            const predicted = data && typeof data.prediction === 'string' ? data.prediction.trim() : ''
+            entry.text = predicted || null
+          }).catch(() => {
+            entry.text = null
+          }).finally(() => {
+            clearTimeout(watchdog)
+            if (entry.status === 'pending') entry.status = 'done'
+            entry.controller = null
+          })
+        },
+        abortPrefetch(turn, step) {
+          if (!Number.isInteger(turn) || !Number.isInteger(step)) return
+          const entry = prefetches.get(`${turn}:s${step}`)
+          if (entry && entry.status === 'pending' && entry.controller) {
+            try { entry.controller.abort() } catch { /* ignore */ }
+          }
+        },
+        cancelPrefetch() {
+          for (const entry of prefetches.values()) {
+            if (entry.status === 'pending' && entry.controller) {
+              try { entry.controller.abort() } catch { /* ignore */ }
+            }
+          }
+        },
+        adoptPrefetch({ turn, step, turnKey, draftRev, canStillPredict, captureSpan }) {
+          const entry = prefetches.get(`${turn}:s${step}`)
+          if (!entry) return false
+          const show = value => {
+            const text = typeof value === 'string' ? value.trim() : ''
+            if (!text || !canStillPredict()) return false
+            abortActive()
+            requestSeq += 1
+            armed = false
+            armedBaselineKey = null
+            markAttempted(turnKey)
+            const captured = typeof captureSpan === 'function' ? captureSpan() : null
+            setState({ status: 'suggested', turnKey, turn, endSeq: null, text, draftRev: captured?.draftRev ?? draftRev, span: captured })
+            return true
+          }
+          if (entry.status === 'done') return show(entry.text)
+          if (entry.status !== 'pending') return false
+          abortActive()
+          requestSeq += 1
+          const mySeq = requestSeq
+          setState({ status: 'scheduled', turnKey, turn, endSeq: null, text: null, draftRev, span: null })
+          entry.promise.then(() => {
+            if (requestSeq !== mySeq || state.status !== 'scheduled') return
+            if (!show(entry.text)) {
+              setState({ status: 'idle', turnKey: null, turn: null, endSeq: null, text: null, draftRev: null, span: null })
+            }
+          })
+          return true
+        },
+        schedule({ turn, endSeq, turnKey, draftRev, canStillPredict, captureSpan, delayMs = PREDICT_DEBOUNCE_MS }) {
+          armed = false
+          armedBaselineKey = null
+          if (!turnKey || attemptedKeys.has(turnKey)) return
+          markAttempted(turnKey)
+          abortActive()
+          requestSeq += 1
+          const mySeq = requestSeq
+          setState({ status: 'scheduled', turnKey, turn, endSeq, text: null, draftRev, span: null })
+          const run = async () => {
+            debounceTimer = null
+            if (requestSeq !== mySeq || state.status !== 'scheduled') return
+            if (!canStillPredict()) { setState({ status: 'dismissed', turnKey, turn, endSeq, text: null, draftRev: null, span: null }); return }
+            const ac = new AbortController()
+            controller = ac
+            watchdogTimer = setTimeout(() => { try { ac.abort() } catch { /* ignore */ } }, PREDICT_WATCHDOG_MS)
+            setState({ status: 'predicting', turnKey, turn, endSeq, text: null, draftRev, span: null })
+            try {
+              const data = await apiRequest('/predict', { method: 'POST', body: { sessionId, turn, endSeq }, signal: ac.signal })
+              if (requestSeq !== mySeq || controller !== ac) return
+              clearTimers(); controller = null
+              const text = data && typeof data.prediction === 'string' ? data.prediction.trim() : ''
+              if (!text || !canStillPredict()) {
+                setState({ status: 'idle', turnKey: null, turn: null, endSeq: null, text: null, draftRev: null, span: null })
+                return
+              }
+              const captured = typeof captureSpan === 'function' ? captureSpan() : null
+              setState({ status: 'suggested', turnKey, turn, endSeq, text, draftRev: captured?.draftRev ?? draftRev, span: captured })
+            } catch {
+              if (requestSeq !== mySeq) return
+              clearTimers(); if (controller === ac) controller = null
+              setState({ status: 'idle', turnKey: null, turn: null, endSeq: null, text: null, draftRev: null, span: null })
+            }
+          }
+          if (delayMs > 0) debounceTimer = setTimeout(run, delayMs)
+          else void run()
+        },
+        accept(insertFn) {
+          if (state.status !== 'suggested' || !state.text) return false
+          const current = state
+          if (!insertFn(current.text, current.span, current.draftRev)) {
+            setState({ status: 'dismissed', turnKey: current.turnKey, turn: current.turn, endSeq: current.endSeq, text: null, draftRev: null, span: null })
+            return false
+          }
+          setState({ status: 'accepted', turnKey: current.turnKey, turn: current.turn, endSeq: current.endSeq, text: null, draftRev: null, span: null })
+          return true
+        },
+        dismiss() {
+          const hadActive = state.status === 'scheduled' || state.status === 'predicting' || state.status === 'suggested'
+          abortActive()
+          requestSeq += 1
+          if (hadActive) {
+            setState({ status: 'dismissed', turnKey: state.turnKey, turn: state.turn, endSeq: state.endSeq, text: null, draftRev: null, span: null })
+          }
+        },
+        dispose() {
+          abortActive()
+          store.cancelPrefetch()
+          requestSeq += 1
+          listeners.clear()
+        },
+      }
+      return store
+    }
+    function usePredictionStore(sessionId) {
+      const store = getPredictionStore(sessionId)
+      const [, force] = React.useReducer(n => n + 1, 0)
+      React.useEffect(() => store.subscribe(force), [store])
+      return { store, state: store.getState() }
+    }
+
+    function useLayout(fn, deps) {
+      return (React.useLayoutEffect || React.useEffect)(fn, deps)
+    }
+
+    function hasNativePlaceholder(slots, shortcuts, inputActions) {
+      return Boolean(
+        slots && slots.spec?.(PLACEHOLDER)?.kind === 'chain'
+        && shortcuts && typeof shortcuts.observeFixedInput === 'function'
+        && inputActions && typeof inputActions.captureInsertion === 'function'
+        && typeof inputActions.insertText === 'function'
+      )
+    }
+
+    function PredictionPlaceholder({ matched }) {
+      const marker = React.useRef(null)
+      useLayout(() => {
+        const { shortcuts, accept, dismiss } = matched
+        const el = marker.current
+        if (!el || !shortcuts || typeof shortcuts.observeFixedInput !== 'function') return
+        const scroll = el.closest?.('[data-input-scroll]')
+        const card = el.closest?.('[data-composer-card]')
+        const editor = matched.editor
+          || scroll?.querySelector?.('[data-composer-input]')
+          || card?.querySelector?.('[data-composer-input]')
+        // Only the elected, mounted placeholder may consume a key. DSH arbitrates
+        // completion menus and composition before dispatching fixed shortcuts.
+        if (!editor || !editor.closest?.('[data-input-scroll]')?.contains?.(el)) return
+        return shortcuts.observeFixedInput(input => {
+          if (input.type !== 'keydown') return
+          const { context, gesture } = input
+          if (context.target !== editor || context.modal !== null || context.region !== 'editable'
+            || gesture.defaultPrevented || gesture.composing || gesture.repeat || gesture.shift
+            || gesture.control || gesture.alt || gesture.meta || !editor.isContentEditable
+            || editor.hasAttribute('data-composer-composing') || !el.isConnected) return
+          if (gesture.code !== 'Tab' && gesture.code !== 'Escape') return
+          if (gesture.code === 'Tab') {
+            if (!accept()) return
+            input.consume()
+            return
+          }
+          input.consume()
+          dismiss()
+        })
+      }, [matched])
+      return h('span', { ref: marker, className: 'dshpe-prediction' },
+        h('span', null, matched.text), h('small', null, matched.keys))
+    }
+
+    function PredictionController(props) {
+      const { sessionId, draft, draftRev, eligible, enhanceBusy, inputActions, slots, shortcuts, t, useSession, useChat } = props
+      const chat = typeof useChat === 'function' ? useChat(s => s) : null
+      const sessionBusy = typeof useSession === 'function'
+        ? useSession(s => Boolean(s.running || s.removed || (s.pendingSubmissions && s.pendingSubmissions.length > 0)))
+        : false
+      const sessionRemoved = typeof useSession === 'function' ? useSession(s => Boolean(s.removed)) : false
+      const settings = useSettingsStore()
+      const { store: predStore, state: predState } = usePredictionStore(sessionId)
+      const latestTurn = React.useMemo(() => extractLatestTurn(chat, sessionId), [chat, sessionId])
+      const nativePlaceholder = hasNativePlaceholder(slots, shortcuts, inputActions)
+      const liveRef = React.useRef(null)
+      liveRef.current = { eligible, draft, draftRev, autoPredict: settings.autoPredict, sessionBusy, enhanceBusy }
+
+      React.useEffect(() => { void settingsStore.ensureLoaded() }, [])
+      React.useEffect(() => () => { predStore.dismiss() }, [predStore])
+
+      React.useEffect(() => {
+        if (sessionRemoved || !settings.autoPredict || enhanceBusy || !eligible
+          || (predState.status === 'suggested' && (draft !== '' || (predState.draftRev !== null && draftRev !== predState.draftRev)))) {
+          predStore.dismiss()
+          if (sessionRemoved || !settings.autoPredict || enhanceBusy || !eligible) predStore.cancelPrefetch()
+        }
+        if (sessionBusy || (latestTurn && latestTurn.status === 'open')) {
+          predStore.noteActive(latestTurn && latestTurn.completed ? latestTurn.key : null)
+          if (settings.loaded && settings.autoPredict && eligible && !enhanceBusy && !sessionRemoved
+            && latestTurn && latestTurn.status !== 'closed') {
+            if (latestTurn.streamingText && Number.isInteger(latestTurn.streamingStep)) {
+              predStore.prefetch({
+                turn: latestTurn.turn, step: latestTurn.streamingStep, assistantText: latestTurn.streamingText,
+              })
+            } else if (Number.isInteger(latestTurn.activeStep)) {
+              predStore.abortPrefetch(latestTurn.turn, latestTurn.activeStep)
+            }
+          }
+          return
+        }
+        if (predStore.isArmed() && latestTurn && latestTurn.status === 'closed' && latestTurn.key !== predStore.getBaselineKey()) {
+          const pendingForTurn = (predState.status === 'scheduled' || predState.status === 'predicting' || predState.status === 'suggested')
+            && predState.turnKey === latestTurn.key
+          if (settings.loaded && settings.autoPredict && latestTurn.completed && eligible && !enhanceBusy && !sessionRemoved
+            && !predStore.hasAttempted(latestTurn.key) && !pendingForTurn) {
+            const expectedRev = draftRev
+            const canStillPredict = () => {
+              const c = liveRef.current
+              return Boolean(c && c.autoPredict && c.eligible && !c.sessionBusy && !c.enhanceBusy
+                && c.draft === '' && c.draftRev === expectedRev)
+            }
+            const captureSpan = () => (inputActions && typeof inputActions.captureInsertion === 'function'
+              ? inputActions.captureInsertion() : null)
+            const prefetched = Number.isInteger(latestTurn.closingStep)
+              ? predStore.getPrefetch(latestTurn.turn, latestTurn.closingStep) : null
+            if (prefetched && predStore.adoptPrefetch({
+              turn: latestTurn.turn, step: latestTurn.closingStep, turnKey: latestTurn.key,
+              draftRev: expectedRev, canStillPredict, captureSpan,
+            })) return
+            predStore.schedule({
+              turn: latestTurn.turn, endSeq: latestTurn.endSeq, turnKey: latestTurn.key, draftRev: expectedRev,
+              canStillPredict, captureSpan,
+            })
+          } else {
+            predStore.consumeWithoutPredict(latestTurn.key)
+          }
+        }
+      }, [predStore, predState.status, predState.draftRev, settings.loaded, settings.autoPredict,
+        sessionBusy, sessionRemoved, eligible, enhanceBusy, latestTurn, draft, draftRev, inputActions, predState.turnKey])
+
+      const acceptPrediction = React.useCallback(() => predStore.accept((text, span, expectedRev) => {
+        const live = liveRef.current
+        if (!live || live.draft !== '' || (expectedRev !== null && live.draftRev !== expectedRev)) return false
+        if (span && inputActions && typeof inputActions.insertText === 'function') {
+          return Boolean(inputActions.insertText(text, span))
+        }
+        if (inputActions && typeof inputActions.setDraft === 'function') {
+          inputActions.setDraft(text)
+          return true
+        }
+        return false
+      }), [predStore, inputActions])
+
+      const showing = predState.status === 'suggested' && Boolean(predState.text)
+        && eligible && !sessionBusy && !enhanceBusy && settings.autoPredict
+      useLayout(() => {
+        if (!nativePlaceholder || !showing) return undefined
+        const matched = {
+          text: predState.text, keys: t('prediction.keys'), shortcuts,
+          accept: acceptPrediction, dismiss: () => predStore.dismiss(),
+        }
+        return slots.inject(PLACEHOLDER, () => slots.register({
+          name: PLACEHOLDER, select: owner => owner.sessionId === sessionId ? matched : null,
+        }, PredictionPlaceholder))
+      }, [nativePlaceholder, showing, predState.text, slots, shortcuts, sessionId, t, acceptPrediction, predStore])
+
+      if (!nativePlaceholder || !showing) return null
+      return h('button', {
+        type: 'button', className: 'dshpe-trigger dshpe-pred-accept',
+        title: t('prediction.acceptTitle'), 'aria-label': t('prediction.acceptTitle'),
+        onClick: event => {
+          if (acceptPrediction()) {
+            const editor = event.currentTarget?.closest?.('[data-composer-card]')?.querySelector?.('[data-composer-input]')
+            editor?.focus?.({ preventScroll: true })
+          }
+        },
+      }, h(SparkleIcon, { size: 12 }), h('span', null, t('prediction.accept')))
+    }
+
     // ───────────────────────────── composer trigger ─────────────────────────────
     function Trigger(props) {
       const { useInput, sessionId, t } = props
@@ -1150,6 +1722,7 @@ window.__ModuleLoader__.load({
       const attachmentIds = useInput(s => s.attachmentIds)
       const occurrences = useInput(s => s.occurrences)
       const draftRev = useInput(s => s.draftRev)
+      const queued = useInput(s => s.queue?.length > 0)
       const { store, state } = useEnhanceStore(sessionId)
       const loading = state.status === 'loading'
       const kind = loading ? 'plain' : classifyDraft({ draft, phase, claim, attachmentIds, occurrences })
@@ -1162,7 +1735,12 @@ window.__ModuleLoader__.load({
         if (kind === 'tooLong') shortReason = t('block.tooLongShort')
         else if (kind !== 'empty' && kind !== 'busy') shortReason = t('block.short')
       }
+      const eligibleForPredict = kind === 'empty' && draft === '' && !queued && phase === 'plain'
+      const enhanceBusy = state.status !== 'idle' || Boolean(state.applied)
       return h('span', { className: 'dshpe-trigger-wrap' },
+        h(PredictionController, {
+          ...props, draft, draftRev, eligible: eligibleForPredict, enhanceBusy,
+        }),
         h('button', {
           type: 'button', className: 'dshpe-trigger', disabled,
           title, 'aria-label': ariaLabel, 'aria-busy': loading ? 'true' : undefined,
@@ -1172,6 +1750,44 @@ window.__ModuleLoader__.load({
     }
 
     // ───────────────────────────── preview card above the composer ─────────────────────────────
+    function PredictionFallbackBar(props) {
+      const { text, onAccept, onDismiss, shortcuts, t } = props
+      const barRef = React.useRef(null)
+      React.useEffect(() => {
+        if (shortcuts && typeof shortcuts.observeFixedInput === 'function') {
+          return shortcuts.observeFixedInput(input => {
+            if (input.type !== 'keydown') return
+            const { context, gesture } = input
+            if (context.modal !== null || context.region !== 'editable'
+              || gesture.defaultPrevented || gesture.composing || gesture.repeat
+              || gesture.shift || gesture.control || gesture.alt || gesture.meta) return
+            if (gesture.code === 'Tab') { if (onAccept()) input.consume(); return }
+            if (gesture.code === 'Escape') { input.consume(); onDismiss() }
+          })
+        }
+        if (typeof document === 'undefined') return undefined
+        const onKeyDown = event => {
+          if (event.defaultPrevented || event.isComposing || event.repeat
+            || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+          const target = event.target
+          if (!target || !target.isContentEditable || !target.hasAttribute?.('data-composer-input')) return
+          if (target.hasAttribute('data-composer-composing')) return
+          if (event.code === 'Tab' || event.key === 'Tab') {
+            if (onAccept()) { event.preventDefault(); event.stopPropagation() }
+          } else if (event.code === 'Escape' || event.key === 'Escape') {
+            event.preventDefault(); event.stopPropagation(); onDismiss()
+          }
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [shortcuts, onAccept, onDismiss])
+      return h('div', { ref: barRef, className: 'dshpe-dock-wrap' },
+        h('div', { className: 'dshpe-pred-bar', role: 'region', 'aria-label': t('prediction.barLabel') },
+          h(SparkleIcon, { size: 13 }),
+          h('span', { className: 'dshpe-pred-bar-text' }, text),
+          h('button', { type: 'button', className: 'dshpe-btn dshpe-pred-bar-accept', onClick: onAccept }, t('prediction.accept')),
+          h('button', { type: 'button', className: 'dshpe-linkbtn dshpe-pred-bar-close', 'aria-label': t('prediction.dismissAria'), onClick: onDismiss }, '×')))
+    }
     function AppliedStrip(props) {
       const { onRevert, t } = props
       return h('div', { className: 'dshpe-dock-wrap' },
@@ -1193,6 +1809,9 @@ window.__ModuleLoader__.load({
       const attachmentIds = useInput(s => s.attachmentIds)
       const occurrences = useInput(s => s.occurrences)
       const { store, state } = useEnhanceStore(sessionId)
+      const { store: predStore, state: predState } = usePredictionStore(sessionId)
+      const queued = useInput(s => s.queue?.length > 0)
+      const nativePlaceholder = hasNativePlaceholder(props.slots, props.shortcuts, inputActions)
 
       const stale = state.status === 'preview' && state.result && (draft !== state.result.original || draftRev !== state.result.rev)
       React.useEffect(() => { if (stale) store.dismiss() }, [stale, store])
@@ -1267,6 +1886,21 @@ window.__ModuleLoader__.load({
 
       if (applied && applied.rev !== null && draft === applied.enhanced && draftRev === applied.rev) {
         return h(AppliedStrip, { applied, onRevert: revert, t })
+      }
+      const emptyNow = draft === '' && phase === 'plain' && !claim && !queued
+        && !(attachmentIds && attachmentIds.length) && !(occurrences && occurrences.length)
+      if (!nativePlaceholder && state.status === 'idle' && predState.status === 'suggested' && predState.text && emptyNow) {
+        const acceptFallback = () => {
+          predStore.accept((text, span, expectedRev) => {
+            if (draft !== '' || (expectedRev !== null && draftRev !== expectedRev)) return false
+            if (span && inputActions && typeof inputActions.insertText === 'function') return Boolean(inputActions.insertText(text, span))
+            if (inputActions && typeof inputActions.setDraft === 'function') { inputActions.setDraft(text); return true }
+            return false
+          })
+        }
+        return h(PredictionFallbackBar, {
+          text: predState.text, shortcuts: props.shortcuts, t, onAccept: acceptFallback, onDismiss: () => predStore.dismiss(),
+        })
       }
       return null
     }
@@ -1591,10 +2225,37 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    // ───────────────────────────── bundle settings page: profile + versions ─────────────────────────────
+    // ───────────────────────────── bundle settings page: prediction + profile + versions ─────────────────────────────
     function SettingsPanel(props) {
       if (props.view === 'summary') return h('span', null, props.t('settings.summary'))
-      return h(SettingsPage, { t: props.t })
+      return h('div', { className: 'dshpe-settings-stack' },
+        h(PredictionSettingsSection, { t: props.t }),
+        h(SettingsPage, { t: props.t }))
+    }
+
+    function PredictionSettingsSection(props) {
+      const { t } = props
+      const settings = useSettingsStore()
+      React.useEffect(() => { void settingsStore.ensureLoaded() }, [])
+      const disabled = settings.loading || settings.saving
+      const checked = settings.autoPredict === true
+      return h('section', { className: 'dshpe-settings', 'aria-label': t('settings.predictTitle'), 'aria-busy': disabled ? 'true' : undefined },
+        h('div', { className: 'dshpe-settings-row dshpe-settings-toggle-row' },
+          h('div', { className: 'dshpe-settings-toggle-copy' },
+            h('h3', null, t('settings.predictTitle')),
+            h('div', { className: 'dshpe-settings-toggle-label' }, t('settings.predictToggle')),
+            h('p', { className: 'dshpe-note' }, t('settings.predictDesc'))),
+          h('button', {
+            type: 'button', role: 'switch', 'aria-checked': checked ? 'true' : 'false',
+            'aria-label': t('settings.predictToggle'),
+            className: 'dshpe-switch' + (checked ? ' is-on' : ''), disabled,
+            onClick: () => { if (!disabled) void settingsStore.setAutoPredict(!checked) },
+          }, h('span', { className: 'dshpe-switch-thumb', 'aria-hidden': 'true' }))),
+        h('div', { className: 'dshpe-warn' }, t('settings.predictPrivacy')),
+        h('p', { className: 'dshpe-note' }, t('settings.predictModelHint')),
+        settings.saving ? h('div', { className: 'dshpe-note' }, t('settings.predictSaving')) : null,
+        settings.error ? h('div', { className: 'dshpe-error-text', role: 'alert' },
+          t('settings.predictError') + '：' + errorText(settings.error, t)) : null)
     }
 
     function SettingsPage(props) {
@@ -1726,6 +2387,25 @@ window.__ModuleLoader__.load({
     // ───────────────────────────── styles (theme tokens only; plugin-owned classes) ─────────────────────────────
     const CSS_TEXT = `
 .dshpe-trigger-wrap{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.dshpe-prediction{display:flex;align-items:baseline;gap:12px;min-width:0}
+.dshpe-prediction>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshpe-prediction>small{flex:none;font-size:12px;opacity:.75}
+.dshpe-pred-accept{padding:0 8px}
+.dshpe-pred-bar{display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg,10px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12.5px;line-height:1.45}
+.dshpe-pred-bar .dshpe-spark{color:var(--dsw-alias-brand-primary,#FF7A3D)}
+.dshpe-pred-bar-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary)}
+.dshpe-pred-bar-accept{min-height:24px;padding:0 8px;font-size:11.5px}
+.dshpe-pred-bar-close{min-height:24px;padding:0 6px;font-size:14px;line-height:1}
+.dshpe-settings-stack{display:flex;flex-direction:column;gap:12px;width:100%}
+.dshpe-settings-toggle-row{align-items:center}
+.dshpe-settings-toggle-copy{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:3px}
+.dshpe-settings-toggle-label{font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.dshpe-switch{position:relative;flex:none;width:40px;height:22px;padding:0;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));border-radius:999px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));cursor:pointer;transition:background-color .18s ease,border-color .18s ease}
+.dshpe-switch.is-on{background:var(--dsw-alias-brand-primary,#FF7A3D);border-color:var(--dsw-alias-brand-primary,#FF7A3D)}
+.dshpe-switch:disabled{opacity:.5;cursor:not-allowed}
+.dshpe-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#FF7A3D);outline-offset:2px}
+.dshpe-switch-thumb{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-label-primary-inverted,#fff);box-shadow:0 1px 3px rgba(0,0,0,.22);transition:transform .18s ease}
+.dshpe-switch.is-on .dshpe-switch-thumb{transform:translateX(18px)}
 .dshpe-trigger{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 9px;margin-right:2px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:1;cursor:pointer;white-space:nowrap;box-sizing:border-box}
 .dshpe-trigger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dshpe-trigger:disabled{opacity:.45;cursor:not-allowed}
@@ -2059,12 +2739,18 @@ window.__ModuleLoader__.load({
           return () => { style.remove() }
         }, 'prompt-enhance: styles')
 
+        function ComposerTrigger(props) {
+          return h(Trigger, { ...props, slots, shortcuts: ctx.get?.('shortcuts') })
+        }
+        function ComposerDock(props) {
+          return h(PreviewDock, { ...props, slots, shortcuts: ctx.get?.('shortcuts') })
+        }
         ctx.effect(() => slots.inject('conversation.input.right', () => slots.register({
           name: 'conversation.input.right', id: 'prompt-enhance-trigger', order: 120, locale: NS,
-        }, Trigger)), 'prompt-enhance: trigger')
+        }, ComposerTrigger)), 'prompt-enhance: trigger')
         ctx.effect(() => slots.inject('conversation.input.dock', () => slots.register({
           name: 'conversation.input.dock', id: 'prompt-enhance-dock', order: 60, locale: NS,
-        }, PreviewDock)), 'prompt-enhance: preview dock')
+        }, ComposerDock)), 'prompt-enhance: preview dock')
         ctx.effect(() => slots.inject('conversation.chat.turnTail', () => slots.register({
           name: 'conversation.chat.turnTail', id: 'prompt-enhance-calibration', order: 30, locale: NS,
         }, CalibrationTail)), 'prompt-enhance: calibration entry')
@@ -2081,6 +2767,11 @@ window.__ModuleLoader__.load({
             try { hub.dispose() } catch { /* ignore */ }
           }
           hubs.clear()
+          for (const pred of predictionStores.values()) {
+            try { pred.dispose() } catch { /* ignore */ }
+          }
+          predictionStores.clear()
+          settingsStore.reset()
         }, 'prompt-enhance: dispose stores')
       },
     }

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Prompt enhancement",
-    "description": "Click Enhance in the composer to let your chosen auxiliary model rewrite the draft into a prompt the agent understands and executes more reliably. Preview the interpretation and enhanced prompt before replacing the draft or restoring the original. Results can calibrate the model understanding profile of deepseek-v4.1-flash-1214."
+    "description": "Enhance drafts manually in the composer and optionally enable next-turn prompt prediction after each completed reply (inline ghost text: Tab to accept, Esc to dismiss). Preview and restore originals, and calibrate the deepseek-v4.1-flash-1214 model understanding profile."
   }
 }

@@ -6,10 +6,11 @@ import path from 'node:path'
 import http from 'node:http'
 import { Store } from '../src/host/store.js'
 import {
-  buildContextDigest, findTurn, latestPrimaryRoute, parseTurns, toolActivityForTurn,
+  buildContextDigest, buildPredictionContext, findTurn, latestPrimaryRoute, parseTurns, toolActivityForTurn,
 } from '../src/host/session.js'
 import {
-  buildEnhanceMessages, ENHANCE_MAX_TOKENS, MAX_DRAFT_CHARS, parseCalibrationOutput, parseEnhanceOutput,
+  buildEnhanceMessages, buildPredictionMessages, ENHANCE_MAX_TOKENS, MAX_DRAFT_CHARS,
+  parseCalibrationOutput, parseEnhanceOutput, parsePredictionOutput, PREDICT_MAX_TOKENS,
 } from '../src/host/prompts.js'
 import { invokeAuxiliary } from '../src/host/llm.js'
 import { createHandler, ROUTE_PREFIX } from '../src/host/server.js'
@@ -407,6 +408,293 @@ test('HTTP handler end-to-end: enhance -> record -> turn status -> calibration p
     const second = await post('/calibrate/preview', { sessionId: 's1', turn: 3 })
     assert.equal(second.status, 400)
     assert.equal(second.body.code, 'NOT_ENHANCED_TURN')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Store: settings default false, persist across reload, quarantine corrupt file, and resolve original text', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pe-settings-'))
+  try {
+    const s1 = new Store({ dir, baselineText: '# B' })
+    assert.deepEqual(s1.getSettings(), { autoPredict: false })
+    assert.equal(fs.existsSync(path.join(dir, 'settings.json')), false, 'no file created until user changes settings')
+    assert.throws(() => s1.updateSettings({ autoPredict: 'yes' }), error => error.code === 'BAD_SETTINGS')
+    assert.deepEqual(s1.updateSettings({ autoPredict: true }), { autoPredict: true })
+    const s2 = new Store({ dir, baselineText: '# B' })
+    assert.deepEqual(s2.getSettings(), { autoPredict: true })
+
+    fs.writeFileSync(path.join(dir, 'settings.json'), '{corrupt', 'utf8')
+    const s3 = new Store({ dir, baselineText: '# B' })
+    assert.deepEqual(s3.getSettings(), { autoPredict: false })
+    assert.ok(fs.readdirSync(dir).some(f => f.startsWith('settings.json.corrupt-')))
+
+    s3.addAppliedRecord({ sessionId: 's1', original: '先看看项目', enhanced: '请先通览项目结构并输出方案。', archiveVersion: 1, archiveApplied: true })
+    assert.equal(s3.findOriginalForTurn('s1', 2, '请先通览项目结构并输出方案。'), '先看看项目')
+    assert.equal(s3.findOriginalForTurn('s1', 2, '普通输入'), null)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('buildPredictionContext keeps reply head+tail, excludes reminders/tools, and parsePredictionOutput validates output', () => {
+  const longReply = 'HEAD-SUMMARY-' + 'a'.repeat(3000) + '-TAIL-NEXT-STEP'
+  const events = [
+    ...history(),
+    ev('turn/start', { turn: 4 }),
+    user('请先只分析，不要改文件。'),
+    user('<system-reminder>SECRET-INJECTED</system-reminder>', { kind: 'runtime-context' }),
+    ev('tool/call', { turn: 4, step: 1, callId: 't4', name: 'pwsh', arguments: '{"cmd":"RAW-TOOL-ARG"}' }),
+    ev('tool/result', { turn: 4, step: 1, message: { id: 'tr4', role: 'tool', content: [{ type: 'text', text: 'RAW-TOOL-OUT' }], source: { kind: 'tool' } } }),
+    assistant(longReply, 4, 2, 'a4'),
+    ev('turn/end', { turn: 4, reason: { kind: 'completed' } }),
+  ]
+  const turns = parseTurns(events)
+  const ctx = buildPredictionContext(events, turns[3], {
+    resolveOriginal: t => (t.turn === 4 ? '先分析别改文件' : null),
+  })
+  assert.match(ctx.latestAssistant, /HEAD-SUMMARY/)
+  assert.match(ctx.latestAssistant, /TAIL-NEXT-STEP/)
+  assert.ok(ctx.latestAssistant.length <= 2460)
+  assert.match(ctx.latestUser, /先分析别改文件/)
+  assert.match(ctx.styleSamples, /先分析别改文件/)
+  assert.doesNotMatch(ctx.priorDigest + ctx.latestUser + ctx.latestAssistant + ctx.styleSamples, /SECRET-INJECTED|RAW-TOOL-ARG|RAW-TOOL-OUT/)
+  const built = buildPredictionMessages(ctx)
+  assert.match(built.system, /用户下一轮提示词预测器/)
+  assert.match(built.prompt, /TAIL-NEXT-STEP/)
+
+  // Live formal-answer text overrides the missing closing reply while a turn is still streaming.
+  const liveEvents = [
+    ...history(),
+    ev('turn/start', { turn: 4 }),
+    user('请整理最终方案'),
+    ev('tool/call', { turn: 4, step: 1, callId: 'live-tool', name: 'pwsh', arguments: '{"cmd":"LIVE-RAW-ARG"}' }),
+    ev('tool/result', { turn: 4, step: 1, message: { id: 'tr-live', role: 'tool', content: [{ type: 'text', text: 'LIVE-RAW-RESULT' }], source: { kind: 'tool' } } }),
+    ev('step/start', { turn: 4, step: 2 }),
+  ]
+  const openTurn = parseTurns(liveEvents).at(-1)
+  assert.equal(openTurn.closed, false)
+  const liveCtx = buildPredictionContext(liveEvents, openTurn, {
+    resolveOriginal: t => (t.turn === 4 ? '整理最终方案' : null),
+    liveAssistantText: 'LIVE-HEAD-' + 'b'.repeat(3000) + '-LIVE-TAIL',
+  })
+  assert.match(liveCtx.latestAssistant, /LIVE-HEAD/)
+  assert.match(liveCtx.latestAssistant, /LIVE-TAIL/)
+  assert.ok(liveCtx.latestAssistant.length <= 2460)
+  assert.match(liveCtx.latestUser, /整理最终方案/)
+  assert.doesNotMatch(liveCtx.priorDigest + liveCtx.latestUser + liveCtx.latestAssistant + liveCtx.styleSamples, /LIVE-RAW-ARG|LIVE-RAW-RESULT/)
+  const liveBuilt = buildPredictionMessages(liveCtx)
+  assert.match(liveBuilt.prompt, /LIVE-TAIL/)
+
+  assert.deepEqual(parsePredictionOutput('```json\n{"prediction":"  继续完成\\n第二阶段。  "}\n```'), { prediction: '继续完成 第二阶段。' })
+  assert.deepEqual(parsePredictionOutput('{"prediction":null}'), { prediction: null })
+  assert.deepEqual(parsePredictionOutput('{"prediction":""}'), { prediction: null })
+  assert.deepEqual(parsePredictionOutput(JSON.stringify({ prediction: '字'.repeat(101) })), { prediction: null })
+  assert.deepEqual(parsePredictionOutput('{"prediction":"用户：继续"}'), { prediction: null })
+  assert.throws(() => parsePredictionOutput('plain prose without json'), error => error.code === 'INVALID_MODEL_OUTPUT')
+})
+
+test('HTTP /settings and /predict: opt-in, dedicated slot, dedupe/cache, turn validation, silent failure', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pe-pred-'))
+  const store = new Store({ dir, baselineText: '# B' })
+  let events = history()
+  const latestTurn = () => parseTurns(events).at(-1)
+  let nextReply = JSON.stringify({ prediction: '运行测试，检查是否存在回归问题。' })
+  let delayMs = 20
+  let enhanceSlotCalls = 0
+  let predictSlotCalls = 0
+  const predictCalls = []
+
+  const llm = {
+    prepareCall: async (config) => ({
+      config: { ...config, reasoningEffort: 'low' },
+      stream: async function* (options) {
+        predictCalls.push(options)
+        if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs))
+        if (nextReply === '__ERROR__') {
+          yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE', message: 'busy' } } }
+          return
+        }
+        yield { type: 'text-delta', index: 0, text: nextReply }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: nextReply } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }),
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'llm') return llm
+      if (name === 'sessionQuery') return { readSession: async id => (id === 's1' ? { events } : Promise.reject(new Error('404'))) }
+      return undefined
+    },
+  }
+  const slot = { resolve: async () => { enhanceSlotCalls += 1; return { route: { provider: 'p', model: 'enhance-m' }, configure: c => c } } }
+  const predictSlot = { resolve: async () => { predictSlotCalls += 1; return { route: { provider: 'p', model: 'fast-m' }, configure: c => c } } }
+  const handler = createHandler({ ctx, store, slot, predictSlot })
+  const server = http.createServer((req, res) => { handler(req, res) })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const post = async (p, body) => {
+    const res = await fetch(base + ROUTE_PREFIX + p, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify(body) })
+    return { status: res.status, body: await res.json() }
+  }
+  const get = async p => {
+    const res = await fetch(base + ROUTE_PREFIX + p)
+    return { status: res.status, body: await res.json() }
+  }
+  try {
+    assert.deepEqual((await get('/settings')).body.settings, { autoPredict: false })
+    const t3 = latestTurn()
+    const disabled = await post('/predict', { sessionId: 's1', turn: t3.turn, endSeq: t3.endSeq })
+    assert.equal(disabled.status, 200)
+    assert.equal(disabled.body.prediction, null)
+    assert.equal(disabled.body.disabled, true)
+    assert.equal(predictCalls.length, 0)
+
+    assert.equal((await post('/settings', { autoPredict: 'bad' })).status, 400)
+    assert.deepEqual((await post('/settings', { autoPredict: true })).body.settings, { autoPredict: true })
+
+    // Concurrent duplicate requests for the same normal (non-enhanced) turn trigger only 1 model call
+    const [p1, p2] = await Promise.all([
+      post('/predict', { sessionId: 's1', turn: t3.turn, endSeq: t3.endSeq }),
+      post('/predict', { sessionId: 's1', turn: t3.turn, endSeq: t3.endSeq }),
+    ])
+    assert.equal(p1.status, 200)
+    assert.equal(p1.body.prediction, '运行测试，检查是否存在回归问题。')
+    assert.equal(p2.body.prediction, p1.body.prediction)
+    assert.equal(predictCalls.length, 1)
+    assert.equal(predictSlotCalls, 1)
+    assert.equal(enhanceSlotCalls, 0, 'predict must use predictSlot, not enhance slot')
+    assert.equal(predictCalls[0].purpose, 'prompt-predict')
+    assert.equal(predictCalls[0].maxTokens, PREDICT_MAX_TOKENS)
+
+    // Subsequent identical request uses memory cache (no extra model call)
+    const p3 = await post('/predict', { sessionId: 's1', turn: t3.turn, endSeq: t3.endSeq })
+    assert.equal(p3.body.prediction, p1.body.prediction)
+    assert.equal(predictCalls.length, 1)
+
+    // Non-latest turn & mismatched endSeq are ignored without calling model
+    assert.equal((await post('/predict', { sessionId: 's1', turn: 1 })).body.prediction, null)
+    assert.equal((await post('/predict', { sessionId: 's1', turn: t3.turn, endSeq: t3.endSeq + 99 })).body.prediction, null)
+    assert.equal(predictCalls.length, 1)
+
+    // Model failure silently yields null and does not retry automatically
+    events = [...events, ev('turn/start', { turn: 4 }), user('收尾吧'), assistant('全部完成。', 4, 1, 'a4'), ev('turn/end', { turn: 4, reason: { kind: 'completed' } })]
+    const t4 = latestTurn()
+    nextReply = '__ERROR__'
+    const failRes = await post('/predict', { sessionId: 's1', turn: t4.turn, endSeq: t4.endSeq })
+    assert.equal(failRes.status, 200)
+    assert.equal(failRes.body.prediction, null)
+    assert.equal(predictCalls.length, 2)
+    const noRetry = await post('/predict', { sessionId: 's1', turn: t4.turn, endSeq: t4.endSeq })
+    assert.equal(noRetry.body.prediction, null)
+    assert.equal(predictCalls.length, 2, 'failed turn must not auto-retry')
+
+    // Aborted turn never calls model
+    events = [...events, ev('turn/start', { turn: 5 }), user('停下'), assistant('部分输出', 5, 1, 'a5'), ev('turn/end', { turn: 5, reason: { kind: 'aborted', reason: { kind: 'user' } } })]
+    const t5 = latestTurn()
+    assert.equal((await post('/predict', { sessionId: 's1', turn: t5.turn, endSeq: t5.endSeq })).body.prediction, null)
+    assert.equal(predictCalls.length, 2)
+
+    // Turning autoPredict off stops predictions and leaves archive/applied untouched
+    assert.deepEqual((await post('/settings', { autoPredict: false })).body.settings, { autoPredict: false })
+    assert.equal(store.archiveView().versions.length, 1)
+    assert.equal(fs.existsSync(path.join(dir, 'applied.json')), false)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('HTTP /predict live streaming: accepts in-progress formal answer, dedupes per step, completion still works', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pe-live-'))
+  const store = new Store({ dir, baselineText: '# B' })
+  let events = [
+    ...history(),
+    ev('turn/start', { turn: 4 }),
+    user('请整理最终方案'),
+    assistant('中间进度说明', 4, 1, 'mid4'),
+    ev('tool/call', { turn: 4, step: 1, callId: 'c-live', name: 'pwsh', arguments: '{"command":"LIVE-TOOL-ARG"}' }),
+    ev('tool/result', { turn: 4, step: 1, message: { id: 'tr-live', role: 'tool', content: [{ type: 'text', text: 'LIVE-TOOL-RESULT' }], source: { kind: 'tool' } } }),
+    ev('step/start', { turn: 4, step: 2 }),
+  ]
+  const predictCalls = []
+  let reply = JSON.stringify({ prediction: '继续执行方案。' })
+  const llm = {
+    prepareCall: async config => ({
+      config,
+      stream: async function* (options) {
+        predictCalls.push(options)
+        yield { type: 'text-delta', index: 0, text: reply }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }),
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'llm') return llm
+      if (name === 'sessionQuery') return { readSession: async id => (id === 's1' ? { events } : Promise.reject(new Error('404'))) }
+      return undefined
+    },
+  }
+  const slot = { resolve: async () => ({ route: { provider: 'p', model: 'm' }, configure: c => c }) }
+  const predictSlot = { resolve: async () => ({ route: { provider: 'p', model: 'fast-m' }, configure: c => c }) }
+  const handler = createHandler({ ctx, store, slot, predictSlot })
+  const server = http.createServer((req, res) => { handler(req, res) })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const post = async (p, body) => {
+    const res = await fetch(base + ROUTE_PREFIX + p, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify(body) })
+    return { status: res.status, body: await res.json() }
+  }
+  try {
+    assert.deepEqual((await post('/settings', { autoPredict: true })).body.settings, { autoPredict: true })
+
+    // Live request requires step + assistantText and endSeq omitted/null.
+    assert.equal((await post('/predict', { sessionId: 's1', turn: 4, endSeq: null, assistantText: '正在输出' })).status, 400)
+    assert.equal((await post('/predict', { sessionId: 's1', turn: 4, endSeq: 10, step: 2, assistantText: '正在输出' })).status, 400)
+    assert.equal(predictCalls.length, 0)
+
+    const liveBody = { sessionId: 's1', turn: 4, endSeq: null, step: 2, assistantText: '正在输出最终方案：先做 A，再做 B。' }
+    const [p1, p2] = await Promise.all([post('/predict', liveBody), post('/predict', liveBody)])
+    assert.equal(p1.status, 200)
+    assert.equal(p1.body.prediction, '继续执行方案。')
+    assert.equal(p1.body.live, true)
+    assert.equal(p1.body.step, 2)
+    assert.equal(p1.body.endSeq, null)
+    assert.equal(p2.body.prediction, p1.body.prediction)
+    assert.equal(predictCalls.length, 1, 'concurrent live requests for the same step call the model once')
+    assert.equal(predictCalls[0].purpose, 'prompt-predict')
+    const promptOf = call => call.messages?.[0]?.content?.[0]?.text ?? ''
+    assert.match(promptOf(predictCalls[0]), /正在输出最终方案/)
+    assert.match(promptOf(predictCalls[0]), /整理最终方案/)
+    assert.doesNotMatch(promptOf(predictCalls[0]), /LIVE-TOOL-ARG|LIVE-TOOL-RESULT/)
+
+    // Same live step is served from memory cache.
+    const p3 = await post('/predict', liveBody)
+    assert.equal(p3.body.prediction, p1.body.prediction)
+    assert.equal(predictCalls.length, 1)
+
+    // Once the turn completes, the completed-turn endpoint still works independently.
+    events = [
+      ...events,
+      assistant('完整最终方案：先做 A，再做 B，然后验证。', 4, 2, 'final4'),
+      ev('turn/end', { turn: 4, reason: { kind: 'completed' } }),
+    ]
+    const completed = parseTurns(events).at(-1)
+    assert.equal(completed.completed, true)
+    assert.equal(completed.closing.step, 2)
+    reply = JSON.stringify({ prediction: '验证结果。' })
+    const done = await post('/predict', { sessionId: 's1', turn: 4, endSeq: completed.endSeq })
+    assert.equal(done.body.prediction, '验证结果。')
+    assert.equal(done.body.endSeq, completed.endSeq)
+    assert.equal(predictCalls.length, 2)
+    assert.match(promptOf(predictCalls[1]), /完整最终方案/)
+    const doneCached = await post('/predict', { sessionId: 's1', turn: 4, endSeq: completed.endSeq })
+    assert.equal(doneCached.body.prediction, '验证结果。')
+    assert.equal(predictCalls.length, 2)
   } finally {
     await new Promise(resolve => server.close(resolve))
     fs.rmSync(dir, { recursive: true, force: true })

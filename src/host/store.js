@@ -47,11 +47,13 @@ export class Store {
     this.logger = logger ?? {}
     this.archivePath = path.join(dir, 'archive.json')
     this.recordsPath = path.join(dir, 'applied.json')
+    this.settingsPath = path.join(dir, 'settings.json')
     this.baselineText = String(baselineText ?? '').trim()
     this.baselineHash = createHash('sha256').update(this.baselineText).digest('hex').slice(0, 16)
     fs.mkdirSync(dir, { recursive: true })
     this.archive = this.loadArchive()
     this.records = this.loadRecords()
+    this.settings = this.loadSettings()
   }
 
   log(level, message, error) {
@@ -157,6 +159,55 @@ export class Store {
 
   saveRecords() {
     this.writeJson(this.recordsPath, this.records)
+  }
+
+  defaultSettings() {
+    return { schema: SCHEMA, autoPredict: false }
+  }
+
+  loadSettings() {
+    if (!fs.existsSync(this.settingsPath)) {
+      return this.defaultSettings()
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8'))
+      if (!isObject(parsed) || parsed.schema !== SCHEMA || typeof parsed.autoPredict !== 'boolean') {
+        throw new Error('settings file has an unsupported shape')
+      }
+      return { schema: SCHEMA, autoPredict: parsed.autoPredict }
+    } catch (error) {
+      this.quarantine(this.settingsPath, error)
+      return this.defaultSettings()
+    }
+  }
+
+  saveSettings() {
+    this.writeJson(this.settingsPath, this.settings)
+  }
+
+  getSettings() {
+    return { autoPredict: this.settings.autoPredict === true }
+  }
+
+  updateSettings(patch) {
+    if (!isObject(patch) || typeof patch.autoPredict !== 'boolean') {
+      throw new EnhanceError('BAD_SETTINGS', '设置参数无效', 400)
+    }
+    this.settings = { schema: SCHEMA, autoPredict: patch.autoPredict }
+    this.saveSettings()
+    return this.getSettings()
+  }
+
+  /** Return pre-enhancement original text if a turn reliably matches an applied record. */
+  findOriginalForTurn(sessionId, turnNumber, promptText) {
+    if (!sessionId) return null
+    const bound = this.records.records.find(r => r.sessionId === sessionId && r.turn === turnNumber)
+    if (bound && typeof bound.original === 'string' && bound.original.trim()) return bound.original
+    const normalized = typeof promptText === 'string' ? normalizePrompt(promptText) : ''
+    if (!normalized) return null
+    const matched = this.records.records.find(r =>
+      r.sessionId === sessionId && normalizePrompt(r.enhanced) === normalized)
+    return matched && typeof matched.original === 'string' && matched.original.trim() ? matched.original : null
   }
 
   activeEntry() {

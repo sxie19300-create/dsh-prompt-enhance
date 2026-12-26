@@ -29,6 +29,17 @@ const TASK_LABEL = {
   pt: 'Aprimoramento de prompt',
 }
 
+const PREDICT_TASK_LABEL = {
+  en: 'Prompt prediction',
+  zh: '提示词预测',
+  ja: 'プロンプト予測',
+  es: 'Predicción de prompts',
+  fr: 'Prédiction de prompt',
+  de: 'Prompt-Vorhersage',
+  ru: 'Прогноз промпта',
+  pt: 'Previsão de prompt',
+}
+
 export function apply(ctx) {
   let baselineText = ''
   try {
@@ -50,7 +61,14 @@ export function apply(ctx) {
     defaultEffort: 'inherit',
   })
 
-  const handler = createHandler({ ctx, store, slot, logger: ctx.logger })
+  const predictSlot = AuxiliaryModel.bindSlot(ctx, {
+    id: 'prompt-predict',
+    label: PREDICT_TASK_LABEL,
+    defaultModel: 'auxiliary',
+    defaultEffort: 'inherit',
+  })
+
+  const handler = createHandler({ ctx, store, slot, predictSlot, logger: ctx.logger })
   ctx.effect(
     () => ctx.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler, auth: 'required' }),
     'prompt-enhance: routes',

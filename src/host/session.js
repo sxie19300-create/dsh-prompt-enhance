@@ -106,6 +106,7 @@ export function parseTurns(events) {
           messageId: event.data.message.id,
           text,
           seq: event.seq,
+          step: Number.isInteger(event.data.step) ? event.data.step : null,
           provider: event.data.message.source?.provider ?? null,
           model: event.data.message.source?.model ?? null,
         })
@@ -293,4 +294,88 @@ export function latestPrimaryRoute(events, fallback = null) {
     }
   }
   return fallback ?? null
+}
+
+function clipHeadTail(text, max) {
+  const value = String(text ?? '').trim()
+  if (max <= 0 || !value) return ''
+  if (value.length <= max) return value
+  const marker = `\n…（中间已省略 ${value.length - max} 字符）…\n`
+  const keep = Math.max(40, max - marker.length)
+  const head = Math.ceil(keep * 0.55)
+  const tail = keep - head
+  return value.slice(0, head) + marker + value.slice(value.length - tail)
+}
+
+/**
+ * Build the focused, bounded context for next-turn prompt prediction.
+ * Budgets follow the v0.2 design: latest user (1200), latest assistant head+tail (2400),
+ * prior conversation summary (1600), and recent user phrasing samples (800). Never throws.
+ * @param {readonly object[]} events
+ * @param {object} targetTurn - completed turn from parseTurns().
+ * @param {{ resolveOriginal?: (turn: object) => string|null, liveAssistantText?: string }} [options]
+ */
+export function buildPredictionContext(events, targetTurn, options = {}) {
+  const resolveOriginal = typeof options.resolveOriginal === 'function' ? options.resolveOriginal : () => null
+  const liveAssistantText = typeof options.liveAssistantText === 'string' ? options.liveAssistantText.trim() : ''
+  const humanTexts = Array.isArray(targetTurn?.humanMessages) && targetTurn.humanMessages.length
+    ? targetTurn.humanMessages.map(item => String(item.text ?? '').trim()).filter(Boolean)
+    : (targetTurn?.prompt?.text ? [String(targetTurn.prompt.text).trim()] : [])
+  const latestOriginal = resolveOriginal(targetTurn)
+  const rawLatestUser = humanTexts.join('\n\n')
+  const latestUser = clipHeadTail(
+    latestOriginal && latestOriginal.trim() !== rawLatestUser
+      ? `用户原始表达：${latestOriginal.trim()}\n实际发送提示词：${rawLatestUser}`
+      : rawLatestUser,
+    1200,
+  )
+  const latestAssistant = clipHeadTail(liveAssistantText || targetTurn?.closing?.text || '', 2400)
+
+  const priorEvents = Number.isFinite(targetTurn?.startSeq)
+    ? events.filter(event => event && event.seq < targetTurn.startSeq)
+    : []
+  const prior = collectConversation(priorEvents)
+  const priorLines = []
+  let priorRem = 1600
+  if (prior.summary && priorRem > 120) {
+    const take = Math.min(600, priorRem - 40)
+    const text = truncateHead(prior.summary.text, take)
+    priorLines.push(`更早摘要：${text}`)
+    priorRem -= text.length + 10
+  }
+  const priorSelected = []
+  const caps = [360, 360, 220, 220, 140, 140]
+  const reversed = prior.items.slice().reverse()
+  for (let i = 0; i < reversed.length && priorRem > 60; i += 1) {
+    const item = reversed[i]
+    const take = Math.min(caps[i] ?? 100, priorRem - 16)
+    if (take < 36) break
+    const text = truncateHead(item.text, take)
+    if (!text.trim()) continue
+    priorSelected.push(`${item.role === 'user' ? '用户' : '助手'}：${text}`)
+    priorRem -= text.length + 10
+  }
+  priorSelected.reverse()
+  priorLines.push(...priorSelected)
+  const priorDigest = priorLines.join('\n')
+
+  const priorTurns = parseTurns(priorEvents)
+  const styleTurns = [...priorTurns, targetTurn].filter(t => t && t.prompt && t.prompt.text?.trim())
+  const samples = []
+  let styleRem = 800
+  for (let i = styleTurns.length - 1; i >= 0 && samples.length < 5 && styleRem > 40; i -= 1) {
+    const t = styleTurns[i]
+    const own = resolveOriginal(t) || t.prompt.text
+    const text = truncateHead(compactWhitespace(own), Math.min(180, styleRem - 6))
+    if (!text) continue
+    samples.push(`- ${text}`)
+    styleRem -= text.length + 4
+  }
+  samples.reverse()
+  return {
+    latestUser,
+    latestAssistant,
+    priorDigest,
+    styleSamples: samples.join('\n'),
+  }
 }
